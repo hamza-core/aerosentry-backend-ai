@@ -64,6 +64,17 @@ class Settings(BaseSettings):
     image_size: int = 640           # YOLO imgsz
     yolo_conf: float = 0.25         # YOLO detection confidence threshold
 
+    # Small or far people (added Dec 2026). The person finder looks at the whole picture shrunk to 640 pixels, so a person
+    # far from the camera, partly hidden, can be missed. The live path therefore takes a second, zoomed look at the wall
+    # area and adds anyone found there that the first pass missed. Switch it off with  RESCUE_SMALL_PEOPLE=false.
+    rescue_small_people: bool = True
+    # A person found ONLY by the zoomed look must look like a body, because zooming in also makes trees and shadows look
+    # like people (measured on the test clips): upright, with enough joints the model is sure about, and sure enough.
+    rescue_min_conf: float = 0.45
+    rescue_image_size: int = 800      # the working size of the zoomed look (bigger finds smaller people, takes longer)
+    rescue_min_joints: int = 8        # joints (of 17) with confidence above 0.5
+    rescue_min_aspect: float = 1.2    # height divided by width of the box
+
     # Annotated preview frames returned to the frontend.
     # 0 = return previews for every sampled frame (no cap).
     max_preview_frames: int = 0

@@ -42,6 +42,9 @@ from extract_wall_region_features import (
 )
 from extract_every_5_frames import (
     associate_tracks,
+    correct_box_from_keypoints,
+    normalize_person,
+    IMAGE_SIZE,
     POSE_FEATURE_COUNT,
     REGION_FEATURE_COUNT,
 )
@@ -70,12 +73,121 @@ class AlarmEvent:
     threshold: float
 
 
+# ----------------------------------------------------------------------------------------------------------------------
+# A second, zoomed look for small or far people (added Dec 2026; nothing else in this file was changed except the two
+# marked lines in LiveSession.ingest and LiveSessionManager.create)
+# ----------------------------------------------------------------------------------------------------------------------
+def _same_person(box_a, box_b) -> bool:
+    """True when two boxes [left, top, right, bottom] are on the same person: they overlap a lot, or one lies mostly
+    inside the other (a part of a person, for example a head, is not a second person)."""
+    left, top = max(box_a[0], box_b[0]), max(box_a[1], box_b[1])
+    right, bottom = min(box_a[2], box_b[2]), min(box_a[3], box_b[3])
+    inside = max(0.0, right - left) * max(0.0, bottom - top)
+    area_a = (box_a[2] - box_a[0]) * (box_a[3] - box_a[1])
+    area_b = (box_b[2] - box_b[0]) * (box_b[3] - box_b[1])
+    smaller = min(area_a, area_b)
+    union = area_a + area_b - inside
+    if smaller <= 0 or union <= 0:
+        return False
+    return inside / union > 0.2 or inside / smaller > 0.5
+
+
+def _wall_zoom_tiles(top, bottom, ann_w, ann_h, frame_w, frame_h):
+    """The rectangles (x0, y0, x1, y1) of the picture to look at again: the wall area, about a third of the picture wide,
+    one rectangle for a short wall and up to three side by side for a long one. Also returns the whole wall area."""
+    points = np.vstack([top, bottom]).astype(float)
+    xs = points[:, 0] * frame_w / max(ann_w, 1)
+    ys = points[:, 1] * frame_h / max(ann_h, 1)
+    area = (xs.min(), ys.min(), xs.max(), ys.max())
+
+    span = (xs.max() - xs.min()) * 1.2
+    min_width = 0.40 * frame_w
+    count = int(min(3, max(1, np.ceil((span - min_width) / (0.6 * min_width)) + 1)))
+    width = min(frame_w, max(min_width, span / (1 + 0.6 * (count - 1))))
+    height = min(frame_h, max((ys.max() - ys.min()) * 2.2, 0.33 * frame_h))
+    centre_x = (xs.min() + xs.max()) / 2
+    centre_y = (ys.min() + ys.max()) / 2
+    first_x = centre_x - (width * (1 + 0.6 * (count - 1))) / 2
+
+    tiles = []
+    for number in range(count):
+        x0 = min(max(first_x + number * 0.6 * width, 0), frame_w - width)
+        y0 = min(max(centre_y - height / 2, 0), frame_h - height)
+        tiles.append((int(x0), int(y0), int(x0 + width), int(y0 + height)))
+    return tiles, area
+
+
+def _people_in_zoom(frame, tile, device) -> list:
+    """Runs the person finder on one rectangle of the picture, upscaled, and returns the people in whole-picture numbers
+    (same fields as _detect_people_on_frame)."""
+    frame_h, frame_w = frame.shape[:2]
+    x0, y0, x1, y1 = tile
+    result = registry.yolo.predict(
+        source=frame[y0:y1, x0:x1], imgsz=settings.rescue_image_size, device=str(device), verbose=False, conf=settings.rescue_min_conf,
+    )[0]
+    if result.boxes is None or result.keypoints is None or len(result.boxes) == 0:
+        return []
+    boxes = result.boxes.xyxy.cpu().numpy()
+    keypoints = result.keypoints.data.cpu().numpy()
+    confidences = result.boxes.conf.cpu().numpy()
+    people = []
+    for index in range(len(boxes)):
+        points = keypoints[index].copy()
+        if int((points[:, 2] > 0.5).sum()) < settings.rescue_min_joints:
+            continue                            # too few sure joints: not a body (a tree, a shadow)
+        points[:, 0] += x0                      # back to the numbers of the whole picture
+        points[:, 1] += y0
+        raw_box = boxes[index].copy()
+        raw_box[[0, 2]] += x0
+        raw_box[[1, 3]] += y0
+        box = correct_box_from_keypoints(raw_box, points, frame_w, frame_h)
+        if (box[3] - box[1]) < settings.rescue_min_aspect * (box[2] - box[0]):
+            continue                            # wider than a person is tall: not a person
+        people.append({
+            "box": box.astype(np.float32),
+            "pose": normalize_person(box, points, frame_w, frame_h),
+            "keypoints": points.astype(np.float32),
+            "confidence": float(confidences[index]),
+            "area": float(max(0, box[2] - box[0]) * max(0, box[3] - box[1])),
+        })
+    return people
+
+
+def add_small_people_near_wall(frame, detections, top, bottom, ann_w, ann_h, device) -> list:
+    """Look again, zoomed in on the wall area (a few rectangles, each upscaled). People found there that the normal pass
+    did not find are added; people the normal pass already found are never changed. Anything that goes wrong here is
+    ignored: the normal result is returned."""
+    if not settings.rescue_small_people:
+        return detections
+    try:
+        frame_h, frame_w = frame.shape[:2]
+        tiles, area = _wall_zoom_tiles(top, bottom, ann_w, ann_h, frame_w, frame_h)
+
+        added = []
+        for tile in tiles:
+            for candidate in _people_in_zoom(frame, tile, device):
+                known = detections + added
+                if any(_same_person(candidate["box"], other["box"]) for other in known):
+                    continue
+                added.append(candidate)
+        if not added:
+            return detections
+        merged = detections + added
+        merged.sort(key=lambda person: person["confidence"], reverse=True)
+        return merged[:MAX_PEOPLE]
+    except Exception:                          # never let the extra look break the live path
+        logger.exception("zoomed look for small people failed; using the normal result")
+        return detections
+
+
 @dataclass
 class LiveSession:
     session_id: str
     top_boundary: np.ndarray
     bottom_boundary: np.ndarray
     threshold: float
+    annotation_width: int = 0      # added: the size of the picture the wall lines were drawn on
+    annotation_height: int = 0
     created_at: float = field(default_factory=time.time)
 
     # Growing stream buffers (list of per-frame arrays; sample = every
@@ -121,6 +233,9 @@ class LiveSession:
         """Process one arriving JPEG frame; returns overlay data."""
         device = registry.device
         detections = _detect_people_on_frame(registry.yolo, frame, device)
+        detections = add_small_people_near_wall(                      # added: the zoomed second look
+            frame, detections, self.top_boundary, self.bottom_boundary,
+            self.annotation_width or frame.shape[1], self.annotation_height or frame.shape[0], device)
 
         assignments, self.previous_tracks, self.next_track_id = (
             associate_tracks(
@@ -266,6 +381,8 @@ class LiveSessionManager:
             top_boundary=top,
             bottom_boundary=bottom,
             threshold=threshold,
+            annotation_width=ann_width,       # added
+            annotation_height=ann_height,     # added
         )
 
         with self._lock:

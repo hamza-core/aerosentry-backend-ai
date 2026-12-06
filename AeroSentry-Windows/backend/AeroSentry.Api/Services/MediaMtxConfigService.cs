@@ -107,22 +107,23 @@ public class MediaMtxConfigService
     }
 
     // The video server's own settings, so it can be started with just: ./mediamtx ./mediamtx.yml
-    // Everything listens on 127.0.0.1 (this computer only; a phone on a USB cable reaches it through port forwarding).
-    // Without these lines MediaMTX uses its defaults, which also let other devices on the Wi-Fi open the video.
+    // RTSP (only the camera worker uses it) listens on 127.0.0.1: this computer only.
+    // HLS (8888) and WebRTC (8889) listen on every network address, so the apps on a phone can watch the video over
+    // the Wi-Fi, at the same address as the backend. Nobody needs to log in to watch: use a network you trust.
     private void AppendServerSettings(StringBuilder sb)
     {
         // RTSP (the camera worker), over TCP only
         sb.AppendLine("rtspAddress: 127.0.0.1:8554");
         sb.AppendLine("rtspTransports: [tcp]");
         // HLS: the backup video of the apps. fmp4, because the low-latency kind kept restarting with a live phone stream
-        sb.AppendLine("hlsAddress: 127.0.0.1:8888");
+        sb.AppendLine("hlsAddress: :8888");
         sb.AppendLine("hlsVariant: fmp4");
         // WebRTC: the low-delay video of the apps
         sb.AppendLine("webrtc: yes");
-        sb.AppendLine("webrtcAddress: 127.0.0.1:8889");
-        sb.AppendLine("webrtcLocalUDPAddress: 127.0.0.1:8189");
-        sb.AppendLine("webrtcLocalTCPAddress: 127.0.0.1:8189");
-        sb.AppendLine("webrtcIPsFromInterfaces: no");
+        sb.AppendLine("webrtcAddress: :8889");
+        sb.AppendLine("webrtcLocalUDPAddress: :8189");
+        sb.AppendLine("webrtcLocalTCPAddress: :8189");
+        sb.AppendLine("webrtcIPsFromInterfaces: yes");     // tell the phone this computer's Wi-Fi address by itself
         sb.AppendLine("webrtcAdditionalHosts: [127.0.0.1]");
         sb.AppendLine("webrtcAllowOrigins: ['http://localhost:5173']");
         // kinds of video this project does not use

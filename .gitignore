@@ -4,8 +4,10 @@ bin/
 obj/
 logs/
 *.log
-video-server/mediamtx.yml
-model/backend/uploads/
+**/video-server/mediamtx.yml
+**/video-server/mediamtx.log
+**/model/backend/uploads/
+*.zip
 __pycache__/
 *.pyc
 .DS_Store

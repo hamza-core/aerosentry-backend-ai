@@ -18,6 +18,11 @@ WHICH FRAMES ARE KEPT
     If the backend and the model need longer than that for one frame, the gap between kept frames is made bigger by itself,
     so frames never pile up (the model then sees frames further apart than in training: a warning is printed once).
 
+WHEN THE CAMERA MOVES
+    If the camera is knocked or moved quickly, the whole picture changes. The wall model can then "see" a person who is not
+    there and raise a false alarm that stays on for many seconds. So when most of the picture changes between two frames, the
+    worker sends NOTHING until the picture has been steady for a moment, and then carries on.
+
 RUN (in the environment that has opencv and requests):
     python worker.py
     python worker.py --backend http://192.168.1.10:5078 --key my-key        (only if the backend is somewhere else)
@@ -51,6 +56,13 @@ PHONE_FRAMES_PER_SECOND = 5   # phone cameras (http): keep this many frames ever
 PACE_MARGIN = 1.25            # keep frames this much further apart than one frame takes (backend + model)
 JOB_CHECK_SECONDS = 5         # how often to ask the backend for the list of walls
 REPORT_SECONDS = 30           # how often to print a short report
+
+# Camera moved? Look at a tiny grey copy of the picture (64 x 36). If more than MOVE_FRACTION of its dots changed by more
+# than MOVE_LEVEL (out of 255) compared with two frames earlier, the camera has moved. Measured: normal video never
+# changes more than 12 %, a camera shaken by hand changes 28 to 47 %, so 20 % separates them.
+MOVE_LEVEL = 25
+MOVE_FRACTION = 0.20
+MOVE_STEADY_SECONDS = 1.5     # the picture must stay steady this long before frames are sent again
 
 
 # ------------------------------------------------------------------------------------------------
@@ -92,6 +104,23 @@ class FrameSampler:
             return False
         self.next_index = frame_index + self.gap_in_frames(camera_fps, seconds_per_frame)
         return True
+
+
+# ------------------------------------------------------------------------------------------------
+# Has the camera moved?
+# ------------------------------------------------------------------------------------------------
+def tiny_copy(frame):
+    """A small grey, slightly blurred copy of the picture (64 x 36), enough to see that everything moved."""
+    grey = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    small = cv2.resize(grey, (64, 36), interpolation=cv2.INTER_AREA)
+    return cv2.GaussianBlur(small, (3, 3), 0)
+
+
+def picture_jumped(older_copy, newer_copy):
+    """True when a large part of the picture changed at once (the camera moved), not just a person walking in it."""
+    difference = cv2.absdiff(older_copy, newer_copy)
+    changed_part = float((difference > MOVE_LEVEL).mean())
+    return changed_part > MOVE_FRACTION
 
 
 # ------------------------------------------------------------------------------------------------
@@ -217,6 +246,10 @@ class StreamWatcher(threading.Thread):
         report_skipped = self.skipped
         shape_checked = False
         warned_slow = False
+        recent_copies = []                   # tiny copies of the last 3 frames, to notice a moving camera
+        steady_after = 0.0                   # no frames are sent before this time (the camera moved shortly before)
+        camera_was_moving = False
+        paused_frames = 0
 
         while not self.stop_event.is_set():
             worked, frame = capture.read()      # waits for the next frame of the camera
@@ -242,8 +275,25 @@ class StreamWatcher(threading.Thread):
                 fps_start = time.monotonic()
                 fps_frames = 0
 
+            # Did the camera just move? Then send nothing until the picture is steady again.
+            recent_copies.append(tiny_copy(frame))
+            if len(recent_copies) > 3:
+                recent_copies.pop(0)
+            if len(recent_copies) == 3 and picture_jumped(recent_copies[0], recent_copies[2]):
+                steady_after = time.monotonic() + MOVE_STEADY_SECONDS
+            camera_is_moving = time.monotonic() < steady_after
+            if camera_is_moving and not camera_was_moving:
+                log.warning("[%s] the camera moved: no pictures are sent until it is steady again", self.wall_name)
+            if camera_was_moving and not camera_is_moving:
+                log.info("[%s] the camera is steady again: detection continues (%d pictures were held back)",
+                         self.wall_name, paused_frames)
+                paused_frames = 0
+            camera_was_moving = camera_is_moving
+
             frame_index = frame_number - 1      # 0 for the first frame, like the numbering of the training videos
-            if sampler.keep(frame_index, seconds, camera_fps, self.seconds_per_frame):
+            if camera_is_moving:
+                paused_frames += 1
+            elif sampler.keep(frame_index, seconds, camera_fps, self.seconds_per_frame):
                 if not is_phone and not warned_slow and self.seconds_per_frame:
                     if sampler.gap_in_frames(camera_fps, self.seconds_per_frame) > EVERY_NTH_FRAME:
                         log.warning("[%s] one frame takes %.0f ms to analyse, so frames are kept further apart than the %d "
