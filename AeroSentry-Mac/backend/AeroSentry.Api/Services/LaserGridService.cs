@@ -1,0 +1,156 @@
+using AeroSentry.Api.Data;
+using AeroSentry.Api.DTOs;
+using AeroSentry.Api.Helpers;
+using AeroSentry.Api.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace AeroSentry.Api.Services;
+
+// Admins manage the laser grids of properties they own; guards can read grids of assigned properties.
+public class LaserGridService
+{
+    private readonly AppDbContext _db;
+    private readonly AccessService _access;
+
+    public LaserGridService(AppDbContext db, AccessService access)
+    {
+        _db = db;
+        _access = access;
+    }
+
+    public async Task<List<LaserGridResponse>> ListAsync(Guid userId, string role, Guid propertyId)
+    {
+        await CheckCanSeeAsync(userId, role, propertyId);
+
+        var grids = await _db.LaserGrids
+            .Where(g => g.PropertyId == propertyId)
+            .OrderBy(g => g.Name)
+            .ToListAsync();
+
+        var responses = new List<LaserGridResponse>();
+        foreach (var item in grids)
+        {
+            responses.Add(CopyToResponse(item));
+        }
+
+        return responses;
+    }
+
+    public async Task<LaserGridResponse> GetAsync(Guid userId, string role, Guid propertyId, Guid gridId)
+    {
+        await CheckCanSeeAsync(userId, role, propertyId);
+
+        var grid = await FindGridAsync(propertyId, gridId);
+        return CopyToResponse(grid);
+    }
+
+    public async Task<LaserGridResponse> CreateAsync(Guid adminId, Guid propertyId, LaserGridRequest request)
+    {
+        await CheckOwnsAsync(adminId, propertyId);
+
+        var name = request.Name.Trim();
+        if (await _db.LaserGrids.AnyAsync(g => g.PropertyId == propertyId && g.Name == name))
+        {
+            throw new ApiException(409, "A laser grid with this name already exists in this property");
+        }
+
+        var grid = new LaserGrid { Id = Guid.NewGuid(), PropertyId = propertyId };
+        CopyValues(grid, request);
+
+        _db.LaserGrids.Add(grid);
+        await _db.SaveChangesAsync();
+
+        return CopyToResponse(grid);
+    }
+
+    public async Task<LaserGridResponse> UpdateAsync(Guid adminId, Guid propertyId, Guid gridId, LaserGridRequest request)
+    {
+        await CheckOwnsAsync(adminId, propertyId);
+        var grid = await FindGridAsync(propertyId, gridId);
+
+        var name = request.Name.Trim();
+        if (await _db.LaserGrids.AnyAsync(g => g.PropertyId == propertyId && g.Name == name && g.Id != gridId))
+        {
+            throw new ApiException(409, "A laser grid with this name already exists in this property");
+        }
+
+        // A smaller grid must not leave a linked square or a camera position outside it.
+        var squareOutside = await _db.WallCellSquares.AnyAsync(
+            s => s.LaserGridId == gridId && (s.Row >= request.Rows || s.Col >= request.Columns));
+        var cameraOutside = await _db.Walls.AnyAsync(
+            w => w.LaserGridId == gridId && (w.CameraGridRow >= request.Rows || w.CameraGridCol >= request.Columns));
+        if (squareOutside || cameraOutside)
+        {
+            throw new ApiException(409, "A linked square or a camera position would be outside the smaller grid");
+        }
+
+        CopyValues(grid, request);
+        await _db.SaveChangesAsync();
+
+        return CopyToResponse(grid);
+    }
+
+    public async Task DeleteAsync(Guid adminId, Guid propertyId, Guid gridId)
+    {
+        await CheckOwnsAsync(adminId, propertyId);
+        var grid = await FindGridAsync(propertyId, gridId);
+
+        if (await _db.Walls.AnyAsync(w => w.LaserGridId == gridId))
+        {
+            throw new ApiException(409, "This laser grid is used by a wall");
+        }
+
+        _db.LaserGrids.Remove(grid);
+        await _db.SaveChangesAsync();
+    }
+
+    // ---- helpers ----
+
+    private async Task CheckCanSeeAsync(Guid userId, string role, Guid propertyId)
+    {
+        if (!await _access.CanSeePropertyAsync(userId, role, propertyId))
+        {
+            throw new ApiException(404, "Property not found");
+        }
+    }
+
+    private async Task CheckOwnsAsync(Guid adminId, Guid propertyId)
+    {
+        if (!await _access.OwnsPropertyAsync(adminId, propertyId))
+        {
+            throw new ApiException(404, "Property not found");
+        }
+    }
+
+    private async Task<LaserGrid> FindGridAsync(Guid propertyId, Guid gridId)
+    {
+        var grid = await _db.LaserGrids.FirstOrDefaultAsync(g => g.Id == gridId && g.PropertyId == propertyId);
+        if (grid == null)
+        {
+            throw new ApiException(404, "Laser grid not found");
+        }
+
+        return grid;
+    }
+
+    private void CopyValues(LaserGrid grid, LaserGridRequest request)
+    {
+        grid.Name = request.Name.Trim();
+        grid.Rows = request.Rows;
+        grid.Columns = request.Columns;
+        grid.SquareSizeMeters = request.SquareSizeMeters;
+    }
+
+    private LaserGridResponse CopyToResponse(LaserGrid grid)
+    {
+        LaserGridResponse response = new LaserGridResponse();
+        response.Id = grid.Id;
+        response.PropertyId = grid.PropertyId;
+        response.Name = grid.Name;
+        response.Rows = grid.Rows;
+        response.Columns = grid.Columns;
+        response.SquareSizeMeters = grid.SquareSizeMeters;
+        response.CreatedAtUtc = grid.CreatedAtUtc;
+        return response;
+    }
+}

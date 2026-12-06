@@ -1,0 +1,13 @@
+# private or generated: never commit these
+appsettings.Local.json
+bin/
+obj/
+logs/
+*.log
+video-server/mediamtx.yml
+model/backend/uploads/
+__pycache__/
+*.pyc
+.DS_Store
+# too big for GitHub (over 100 MB): shared as a Release download instead, see AeroSentry-Windows/face-model/README.txt
+*.onnx
