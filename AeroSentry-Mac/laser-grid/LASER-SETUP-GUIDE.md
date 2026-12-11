@@ -267,7 +267,7 @@ cd ~/laser-grid
 python3 fake_esp32.py --device grid-1          # (unplug the real ESP32 first, or use another device id)
 > x2 y3
 ```
-A red dot appears at the crossing within a second. `clear` resets it; `quit` exits.
+A red dot appears in the cell within a second. `clear` resets it; `quit` exits.
 
 Automatic check of the web page: `node test_frontend_updates.mjs` (prints PASS/FAIL for 9 steps). It uses its own
 "Laser Demo" property and "Demo grid" with device id `grid-1`.
@@ -278,7 +278,7 @@ Automatic check of the web page: `node test_frontend_updates.mjs` (prints PASS/F
 |---|---|
 | Block nothing | Clear, all beams green |
 | Block one top laser (X) | That column's beam red, "no row yet" |
-| Stand / put your hand where one X and one Y beam cross | A red dot at that (x,y), and the metres from the drone's corner |
+| Stand / put your hand where one X and one Y beam cross | A red dot in that cell (x,y): the cell whose far edges are those beams, and the drone flies into it |
 | Move to another crossing | The dot moves, and a new line appears under **Recent cuts** |
 | Unplug the ESP32 | "Lasers offline" after about 3 s |
 
@@ -336,13 +336,14 @@ On `update`, a missing `deviceId` or `originCorner` keeps the current value; `"d
   "columns": 4, "rows": 4, "squareSizeMeters": 0.15, "originCorner": "BottomLeft",
   "deviceId": "grid-1", "online": true, "lastSeenUtc": "2026-12-11T10:00:00Z",
   "cutX": [1], "cutY": [1],
-  "points": [ { "x": 1, "y": 1, "xMeters": 0.3, "yMeters": 0.3 } ],
+  "points": [ { "x": 1, "y": 1, "xMeters": 0.23, "yMeters": 0.23 } ],
   "simulated": false, "atUtc": "2026-12-11T10:00:00Z"
 }
 ```
 
 Coordinates count from `originCorner` = (0,0). `points` is empty when only one direction is cut.
-Metres = (coordinate + 1) × squareSizeMeters (the beams cut the grid into equal cells; beam 0 is one spacing from the corner).
+Cutting X beam x and Y beam y means the person is in cell (x,y) (its far edges, seen from the drone's corner, are those beams); the drone flies to the same cell.
+Metres = (cell + 0.5) × squareSizeMeters: the middle of the cell, from the drone's corner.
 
 The ESP32 message (UDP port 4210): `AEROLASER,<deviceId>,<X beams>,<Y beams>`, for example `AEROLASER,grid-1,1011,1101`
 (1 = light reaches the receiver, 0 = cut; X1 and Y1 first).

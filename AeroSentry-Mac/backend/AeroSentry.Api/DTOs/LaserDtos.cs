@@ -23,14 +23,15 @@ public class LaserStateResponse
     public List<int> CutX { get; set; } = new List<int>();   // the cut X beams (columns)
     public List<int> CutY { get; set; } = new List<int>();   // the cut Y beams (rows)
 
-    // Where someone is: every crossing of a cut X beam with a cut Y beam. Empty when only one direction is cut.
+    // Where someone is: for every cut X beam x and cut Y beam y, CELL (x, y) (the cell whose far edges, seen from the
+    // drone's corner, are those beams). Empty when only one direction is cut.
     public List<LaserPoint> Points { get; set; } = new List<LaserPoint>();
 
     public bool Simulated { get; set; }
     public DateTime AtUtc { get; set; }
 }
 
-// One position on the grid, as squares and as metres from the drone's starting corner.
+// One position on the grid: a cell, and the metres from the drone's starting corner to the middle of that cell.
 public class LaserPoint
 {
     public int X { get; set; }

@@ -66,8 +66,8 @@ public class DroneStatusResponse
     public double XMeters { get; set; }
     public double YMeters { get; set; }
 
-    // The cell it flies to (empty when idle). For an intruder at beam crossing (x, y) it is cell (x, y): the cell just
-    // before the intruder's beams, because the drone cannot count beams that the intruder has already cut.
+    // The cell it flies to (empty when idle). For an intruder in cell (x, y) it is that same cell: its far edges are the
+    // intruder's beams, so the drone gets there without crossing a beam the intruder has already cut.
     public int? TargetX { get; set; }
     public int? TargetY { get; set; }
 

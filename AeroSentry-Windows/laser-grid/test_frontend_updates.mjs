@@ -77,9 +77,9 @@ await page.waitForFunction(() => document.querySelector('.card .badge')?.textCon
 const steps = [
   { name: 'all beams fine', x: '1111', y: '1111', position: 'Clear', red: 0 },
   { name: 'X2 cut only', x: '1011', y: '1111', position: 'column x1 (no row yet)', red: 1 },
-  { name: 'X2 + Y3 cut', x: '1011', y: '1101', position: '(1,1)', red: 2, dot: true },
-  { name: 'person moves: X4 + Y1', x: '1110', y: '0111', position: '(3,3)', red: 2, dot: true },
-  { name: 'X1 + Y4 (drone corner)', x: '0111', y: '1110', position: '(0,0)', red: 2, dot: true },
+  { name: 'X2 + Y3 cut', x: '1011', y: '1101', position: 'cell (1,1)', red: 2, dot: true },
+  { name: 'person moves: X4 + Y1', x: '1110', y: '0111', position: 'cell (3,3)', red: 2, dot: true },
+  { name: 'X1 + Y4 (drone home cell)', x: '0111', y: '1110', position: 'cell (0,0)', red: 2, dot: true },
   { name: 'all clear again', x: '1111', y: '1111', position: 'Clear', red: 0 },
 ]
 
