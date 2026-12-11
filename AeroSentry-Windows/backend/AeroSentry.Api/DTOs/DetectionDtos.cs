@@ -32,6 +32,11 @@ public class DetectedPersonDto
     public double FootX { get; set; }
     public double FootY { get; set; }
     public string? CellLabel { get; set; }
+
+    // True when the box looks like a real human body (a head or a shoulder, and at least 7 clear joints).
+    // False for a hand, an arm or a sleeve close to the camera: those never raise an alert and are not drawn.
+    public bool IsRealPerson { get; set; }
+    public int VisibleJoints { get; set; }
 }
 
 public class DetectionFrameResponse

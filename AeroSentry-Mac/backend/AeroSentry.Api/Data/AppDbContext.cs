@@ -14,6 +14,7 @@ public class AppDbContext : DbContext
     public DbSet<PropertyGuard> PropertyGuards => Set<PropertyGuard>();
     public DbSet<Camera> Cameras => Set<Camera>();
     public DbSet<LaserGrid> LaserGrids => Set<LaserGrid>();
+    public DbSet<LaserCut> LaserCuts => Set<LaserCut>();
     public DbSet<Wall> Walls => Set<Wall>();
     public DbSet<WallCell> WallCells => Set<WallCell>();
     public DbSet<WallCellSquare> WallCellSquares => Set<WallCellSquare>();
@@ -29,12 +30,25 @@ public class AppDbContext : DbContext
         configurationBuilder.Properties<DateTime>().HaveConversion<UtcDateTimeConverter>();
     }
 
+    // Text for a CHECK: [Status] IN ('New','Closed',...). The allowed words come from the same lists the
+    // application uses, so the database and the code can not drift apart.
+    private static string InList(string column, IEnumerable<string> allowed)
+    {
+        return "[" + column + "] IN ('" + string.Join("','", allowed) + "')";
+    }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<User>(entity =>
         {
+            entity.Property(u => u.FullName).HasMaxLength(100);
             entity.Property(u => u.Email).HasMaxLength(256);
+            entity.Property(u => u.PhoneNumber).HasMaxLength(50);
+            entity.Property(u => u.PasswordHash).HasMaxLength(256);
+            entity.Property(u => u.Role).HasMaxLength(20);
             entity.HasIndex(u => u.Email).IsUnique();
+
+            entity.ToTable(t => t.HasCheckConstraint("CK_Users_Role", InList("Role", new[] { "Admin", "Guard" })));
 
             // Guard -> owner Admin (self-reference). Restrict: deleting a user never
             // silently deletes the users they own.
@@ -49,6 +63,14 @@ public class AppDbContext : DbContext
             entity.Property(p => p.Name).HasMaxLength(200);
             entity.Property(p => p.Address).HasMaxLength(300);
             entity.Property(p=>p.Note).HasMaxLength(500).IsRequired(false);
+
+            // Latitude and longitude come as a pair, and must be real map coordinates.
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_Properties_Latitude", "[Latitude] IS NULL OR ([Latitude] >= -90 AND [Latitude] <= 90)");
+                t.HasCheckConstraint("CK_Properties_Longitude", "[Longitude] IS NULL OR ([Longitude] >= -180 AND [Longitude] <= 180)");
+                t.HasCheckConstraint("CK_Properties_CoordinatePair", "([Latitude] IS NULL AND [Longitude] IS NULL) OR ([Latitude] IS NOT NULL AND [Longitude] IS NOT NULL)");
+            });
 
             entity.HasOne(p => p.OwnerAdmin)
                   .WithMany()
@@ -65,6 +87,12 @@ public class AppDbContext : DbContext
             entity.Property(c => c.Username).HasMaxLength(100);
             entity.Property(c => c.Password).HasMaxLength(200);
 
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_Cameras_Port", "[Port] >= 1 AND [Port] <= 65535");
+                t.HasCheckConstraint("CK_Cameras_SourceType", InList("SourceType", new[] { "MobileApp", "Onvif", "Rtsp" }));
+            });
+
             // No two cameras in the same property may share a name.
             entity.HasIndex(c => new { c.PropertyId, c.Name }).IsUnique();
 
@@ -78,8 +106,22 @@ public class AppDbContext : DbContext
         {
             entity.Property(g => g.Name).HasMaxLength(200);
 
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_LaserGrids_Rows", "[Rows] >= 1");
+                t.HasCheckConstraint("CK_LaserGrids_Columns", "[Columns] >= 1");
+                t.HasCheckConstraint("CK_LaserGrids_SquareSize", "[SquareSizeMeters] > 0");
+                t.HasCheckConstraint("CK_LaserGrids_OriginCorner", InList("OriginCorner", LaserCorners.All));
+            });
+
+            entity.Property(g => g.DeviceId).HasMaxLength(50);
+            entity.Property(g => g.OriginCorner).HasMaxLength(20).HasDefaultValue(LaserCorners.TopLeft);
+
             // No two laser grids in the same property may share a name.
             entity.HasIndex(g => new { g.PropertyId, g.Name }).IsUnique();
+
+            // One ESP32 belongs to one grid (grids without lasers have no DeviceId, so they do not clash).
+            entity.HasIndex(g => g.DeviceId).IsUnique().HasFilter("[DeviceId] IS NOT NULL");
 
             entity.HasOne(g => g.Property)
                   .WithMany()
@@ -87,9 +129,36 @@ public class AppDbContext : DbContext
                   .OnDelete(DeleteBehavior.Cascade);
         });
 
+        modelBuilder.Entity<LaserCut>(entity =>
+        {
+            entity.Property(c => c.CutX).HasMaxLength(200);
+            entity.Property(c => c.CutY).HasMaxLength(200);
+
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_LaserCuts_X", "[X] IS NULL OR [X] >= 0");
+                t.HasCheckConstraint("CK_LaserCuts_Y", "[Y] IS NULL OR [Y] >= 0");
+            });
+
+            // The newest cuts of a grid are read first.
+            entity.HasIndex(c => new { c.LaserGridId, c.AtUtc });
+
+            // Deleting a grid deletes its log.
+            entity.HasOne(c => c.LaserGrid)
+                  .WithMany()
+                  .HasForeignKey(c => c.LaserGridId)
+                  .OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<Wall>(entity =>
         {
             entity.Property(w => w.Name).HasMaxLength(200);
+
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_Walls_FrameSize", "[FrameWidth] > 0 AND [FrameHeight] > 0");
+                t.HasCheckConstraint("CK_Walls_DetectionThreshold", "[DetectionThreshold] IS NULL OR ([DetectionThreshold] >= 0 AND [DetectionThreshold] <= 1)");
+            });
 
             // No two walls in the same property may share a name.
             entity.HasIndex(w => new { w.PropertyId, w.Name }).IsUnique();
@@ -115,6 +184,8 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<WallCell>(entity =>
         {
             entity.Property(c => c.Label).HasMaxLength(50);
+
+            entity.ToTable(t => t.HasCheckConstraint("CK_WallCells_Length", "[LengthMeters] > 0"));
 
             // No two cells on the same wall may share a label.
             entity.HasIndex(c => new { c.WallId, c.Label }).IsUnique();
@@ -150,6 +221,20 @@ public class AppDbContext : DbContext
             entity.Property(e => e.CellLabel).HasMaxLength(50);
             entity.Property(e => e.MlSessionId).HasMaxLength(50);
 
+            // The model's score and the threshold it was compared with are both between 0 and 1.
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_DetectionEvents_Probability", "[Probability] >= 0 AND [Probability] <= 1");
+                t.HasCheckConstraint("CK_DetectionEvents_Threshold", "[Threshold] >= 0 AND [Threshold] <= 1");
+            });
+
+            // The cell must exist. Restrict (no automatic delete or set-null): SQL Server allows only one
+            // cascade path to a table. WallCellService clears this column before it deletes a cell.
+            entity.HasOne<WallCell>()
+                  .WithMany()
+                  .HasForeignKey(e => e.CellId)
+                  .OnDelete(DeleteBehavior.Restrict);
+
             // Events are listed newest first per wall.
             entity.HasIndex(e => new { e.WallId, e.DetectedAtUtc });
 
@@ -170,6 +255,26 @@ public class AppDbContext : DbContext
             entity.Property(a => a.Status).HasMaxLength(20);
             entity.Property(a => a.RecognizedPersonName).HasMaxLength(100);
             entity.Property(a => a.RecognizedPersonCategory).HasMaxLength(20);
+
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_Alerts_Probability", "[Probability] >= 0 AND [Probability] <= 1");
+                t.HasCheckConstraint("CK_Alerts_RecognitionScore", "[RecognitionScore] IS NULL OR ([RecognitionScore] >= 0 AND [RecognitionScore] <= 1)");
+                t.HasCheckConstraint("CK_Alerts_Status", InList("Status", AlertStatus.All));
+            });
+
+            // The cell and the recognised person must exist when they are given. Restrict, like the
+            // detection event's cell: WallCellService and PersonService clear these columns before deleting
+            // (the alert keeps the label and the name as text, so the history is not lost).
+            entity.HasOne<WallCell>()
+                  .WithMany()
+                  .HasForeignKey(a => a.CellId)
+                  .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne<AuthorizedPerson>()
+                  .WithMany()
+                  .HasForeignKey(a => a.RecognizedPersonId)
+                  .OnDelete(DeleteBehavior.Restrict);
 
             // One alert per detection event.
             entity.HasIndex(a => a.DetectionEventId).IsUnique();
@@ -204,6 +309,19 @@ public class AppDbContext : DbContext
             entity.Property(a => a.ByRole).HasMaxLength(20);
             entity.Property(a => a.Note).HasMaxLength(500);
 
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_AlertActions_FromStatus", InList("FromStatus", AlertStatus.All));
+                t.HasCheckConstraint("CK_AlertActions_ToStatus", InList("ToStatus", AlertStatus.All));
+            });
+
+            // Who did it must be a real user. Restrict: a user who has handled alerts can not be deleted
+            // (GuardService says so with a clear message; suspend the guard instead).
+            entity.HasOne<User>()
+                  .WithMany()
+                  .HasForeignKey(a => a.ByUserId)
+                  .OnDelete(DeleteBehavior.Restrict);
+
             // An alert's history is read oldest first.
             entity.HasIndex(a => new { a.AlertId, a.AtUtc });
 
@@ -218,6 +336,8 @@ public class AppDbContext : DbContext
             entity.Property(p => p.Name).HasMaxLength(100);
             entity.Property(p => p.Phone).HasMaxLength(30);
             entity.Property(p => p.Category).HasMaxLength(20);
+
+            entity.ToTable(t => t.HasCheckConstraint("CK_AuthorizedPeople_Category", InList("Category", PersonCategory.All)));
             entity.Property(p => p.Note).HasMaxLength(500);
 
             entity.HasIndex(p => p.PropertyId);

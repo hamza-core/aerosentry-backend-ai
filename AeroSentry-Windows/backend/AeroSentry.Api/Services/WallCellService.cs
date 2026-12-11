@@ -67,6 +67,18 @@ public class WallCellService
             .ToList();
         foreach (var cell in removed)
         {
+            // Old alerts and detection events keep the cell's label as text, but must not point at a cell that is gone.
+            var oldAlerts = await _db.Alerts.Where(a => a.CellId == cell.Id).ToListAsync();
+            foreach (var alert in oldAlerts)
+            {
+                alert.CellId = null;
+            }
+            var oldEvents = await _db.DetectionEvents.Where(e => e.CellId == cell.Id).ToListAsync();
+            foreach (var detection in oldEvents)
+            {
+                detection.CellId = null;
+            }
+
             wall.Cells.Remove(cell);
             _db.WallCells.Remove(cell);   // its route squares go with it (cascade)
         }

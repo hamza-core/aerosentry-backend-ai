@@ -8,5 +8,7 @@ public class LaserGridResponse
     public int Rows { get; set; }
     public int Columns { get; set; }
     public double SquareSizeMeters { get; set; }
+    public string? DeviceId { get; set; }
+    public string OriginCorner { get; set; } = string.Empty;
     public DateTime CreatedAtUtc { get; set; }
 }

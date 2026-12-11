@@ -21,15 +21,21 @@ public class AlertNotifier
 
     public async Task NotifyAsync(AlertResponse alert, string eventName)
     {
+        await SendToPropertyAsync(alert.PropertyId, eventName, alert);
+    }
+
+    // Sends any event to everyone who may see this property (also used for "LaserState").
+    public async Task SendToPropertyAsync(Guid propertyId, string eventName, object payload)
+    {
         // Who may see this property's alerts: its owner, and every ACTIVE guard assigned to it.
         // Worked out now (not when a client connects), so a guard assigned or suspended a minute ago is handled right.
         var owner = await _db.Properties
-            .Where(p => p.Id == alert.PropertyId && p.OwnerAdmin.IsActive)
+            .Where(p => p.Id == propertyId && p.OwnerAdmin.IsActive)
             .Select(p => p.OwnerAdminId)
             .ToListAsync();
 
         var guards = await _db.PropertyGuards
-            .Where(pg => pg.PropertyId == alert.PropertyId && pg.Guard.IsActive)
+            .Where(pg => pg.PropertyId == propertyId && pg.Guard.IsActive)
             .Select(pg => pg.GuardId)
             .ToListAsync();
 
@@ -55,6 +61,6 @@ public class AlertNotifier
             return;
         }
 
-        await _hub.Clients.Users(recipients).SendAsync(eventName, alert);
+        await _hub.Clients.Users(recipients).SendAsync(eventName, payload);
     }
 }

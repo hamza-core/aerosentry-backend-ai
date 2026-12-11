@@ -22,10 +22,13 @@ public class DetectionService
     private readonly IConfiguration _config;
     private readonly AlertService _alertService;
     private readonly FaceRecognitionService _recognitionService;
+    private readonly ILogger<DetectionService> _log;
 
     public DetectionService(AppDbContext db, AccessService access, MlClient mlClient, DetectionSessions sessions,
-        IConfiguration config, AlertService alertService, FaceRecognitionService recognitionService)
+        IConfiguration config, AlertService alertService, FaceRecognitionService recognitionService,
+        ILogger<DetectionService> log)
     {
+        _log = log;
         _db = db;
         _access = access;
         _mlClient = mlClient;
@@ -58,6 +61,51 @@ public class DetectionService
             var policy = _config.GetValue<string>("Face:AuthorizedPolicy", "SkipDrone")!;
             return string.Equals(policy, "SkipDrone", StringComparison.OrdinalIgnoreCase);
         }
+    }
+
+    // ---- the real-person check (appsettings.json, section "Detection") ----
+    // The person finder also puts a "person" box round a hand, an arm or a sleeve close to the camera (often with a
+    // high score, 0.6 to 0.9), and a fast moving hand near the wall line can make the model raise the alarm.
+    // A real human body shows a head or a shoulder and several clear joints; a hand or an arm does not.
+    // So an alarm only becomes an alert when a real person was seen in the last few pictures.
+
+    private bool RequireRealPerson
+    {
+        get { return _config.GetValue<bool>("Detection:RequireRealPerson", true); }
+    }
+
+    // The person finder's own score must be at least this. Kept LOW on purpose: tested on the climbing clips, real
+    // climbers often score only 0.28-0.46 (half hidden by the wall) while a hand close to the camera scores 0.6-0.9.
+    // The body joints below are what tell a person from a hand, not this score.
+    private double MinPersonConfidence
+    {
+        get { return _config.GetValue<double>("Detection:MinPersonConfidence", 0.25); }
+    }
+
+    // A joint counts as "clearly visible" from this confidence.
+    private double MinJointConfidence
+    {
+        get { return _config.GetValue<double>("Detection:MinJointConfidence", 0.5); }
+    }
+
+    // How many of the 17 joints must be clearly visible.
+    private int MinVisibleJoints
+    {
+        get { return _config.GetValue<int>("Detection:MinVisibleJoints", 7); }
+    }
+
+    // A real person must have been seen in at least RealPersonMinFrames of the last RealPersonWindowFrames
+    // analysed pictures (5 pictures = about 1 second). A window, because a climber can be half hidden by the
+    // wall in the exact alarm picture. Tested on the 62 climbing test clips: 1 of the last 10 alerts every climb at the
+    // same moment as before; asking for 2 made 10 alerts later (up to 2.4 s) and missed one climb.
+    private int RealPersonWindowFrames
+    {
+        get { return _config.GetValue<int>("Detection:RealPersonWindowFrames", 10); }
+    }
+
+    private int RealPersonMinFrames
+    {
+        get { return _config.GetValue<int>("Detection:RealPersonMinFrames", 1); }
     }
 
     // ---- for the admin ----
@@ -275,7 +323,10 @@ public class DetectionService
             people.Add(ToPerson(mlPerson, wall.Cells));
         }
 
-        // 3. Keep the picture in the wall's short history. Read the earlier ones BEFORE adding this one.
+        // 3. Should this picture raise an alert? Only for a real person, once per model alarm.
+        var raiseAlert = DecideAlert(wall, session, ml, people);
+
+        // 4. Keep the picture in the wall's short history. Read the earlier ones BEFORE adding this one.
         var thisFrame = new RecognitionFrame();
         thisFrame.Jpeg = jpeg;
         foreach (var person in people)
@@ -287,24 +338,25 @@ public class DetectionService
         }
         var earlierFrames = new List<RecognitionFrame>();
         var justBefore = new List<RecognitionFrame>();
-        if (ml.AlarmRaised)
+        if (raiseAlert)
         {
             earlierFrames = session.Earlier(RecognitionFrameCount - 1);
             justBefore = session.NewestFirst(LastSeenFrames);
         }
         session.Remember(thisFrame);
 
+        // The alarm counts as "on" only while it is a confirmed one (an alert was made for it).
         var response = new DetectionFrameResponse
         {
             FramesStreamed = ml.FramesStreamed,
             Probability = ml.LatestProbability,
-            AlarmActive = ml.AlarmActive,
-            AlarmRaised = ml.AlarmRaised,
+            AlarmActive = ml.AlarmActive && session.AlertedThisAlarm,
+            AlarmRaised = raiseAlert,
             People = people
         };
 
-        // 4. A new alarm: save it and tell the apps.
-        if (ml.AlarmRaised)
+        // 5. A new confirmed alarm: save it and tell the apps.
+        if (raiseAlert)
         {
             var cell = FindIntruderCell(people, justBefore, wall.Cells);
 
@@ -329,6 +381,85 @@ public class DetectionService
         }
 
         return response;
+    }
+
+    // The model's alarm stays on for a while after it starts. We make ONE alert per alarm, on the first picture where
+    // the alarm is on AND a real person was seen recently. An alarm caused only by a hand or an arm is ignored.
+    private bool DecideAlert(Wall wall, DetectionSession session, MlFrameResult ml, List<DetectedPersonDto> people)
+    {
+        var realPersonNow = false;
+        foreach (var person in people)
+        {
+            if (person.IsRealPerson)
+            {
+                realPersonNow = true;
+            }
+        }
+        session.RememberRealPerson(realPersonNow);
+
+        if (!ml.AlarmActive)
+        {
+            // The alarm is over: the next one starts fresh.
+            session.AlertedThisAlarm = false;
+            session.IgnoredThisAlarm = false;
+            return false;
+        }
+        if (session.AlertedThisAlarm)
+        {
+            return false;     // this alarm already has its alert
+        }
+
+        if (RequireRealPerson && session.RealPersonCount(RealPersonWindowFrames) < RealPersonMinFrames)
+        {
+            if (!session.IgnoredThisAlarm)
+            {
+                session.IgnoredThisAlarm = true;
+                _log.LogWarning("Wall '{Wall}': the model raised an alarm (probability {Probability:0.00}) but no real person " +
+                                "was seen, only a hand, an arm or nothing. No alert was made.", wall.Name, ml.LatestProbability);
+            }
+            return false;
+        }
+
+        session.AlertedThisAlarm = true;
+        return true;
+    }
+
+    // Does this box look like a real human body, or only a hand / an arm / a sleeve?
+    // Joint numbers (COCO): 0 nose, 1-2 eyes, 3-4 ears, 5-6 shoulders, 7-8 elbows, 9-10 wrists, 11-12 hips,
+    // 13-14 knees, 15-16 ankles.
+    private bool LooksLikeRealPerson(MlPerson person, out int visibleJoints)
+    {
+        visibleJoints = 0;
+        var head = false;
+        var shoulder = false;
+
+        for (var i = 0; i < person.Keypoints.Count; i++)
+        {
+            var joint = person.Keypoints[i];
+            if (joint.Length < 3 || joint[2] < MinJointConfidence)
+            {
+                continue;
+            }
+            visibleJoints++;
+            if (i <= 4)
+            {
+                head = true;
+            }
+            if (i == 5 || i == 6)
+            {
+                shoulder = true;
+            }
+        }
+
+        if (person.Confidence < MinPersonConfidence)
+        {
+            return false;
+        }
+        if (!head && !shoulder)
+        {
+            return false;     // no head and no shoulder: a hand, an arm, a leg
+        }
+        return visibleJoints >= MinVisibleJoints;
     }
 
     // What the ML service answered, and in which session.
@@ -403,8 +534,14 @@ public class DetectionService
         return LastSeenCell(justBefore, cells);
     }
 
+    // The intruder: the most confident REAL person standing in a cell (a hand box is only used if there is no real person).
     private DetectedPersonDto? MostConfidentInACell(List<DetectedPersonDto> people)
     {
+        var realPerson = people.Where(p => p.CellLabel != null && p.IsRealPerson).OrderByDescending(p => p.Confidence).FirstOrDefault();
+        if (realPerson != null)
+        {
+            return realPerson;
+        }
         return people.Where(p => p.CellLabel != null).OrderByDescending(p => p.Confidence).FirstOrDefault();
     }
 
@@ -592,6 +729,10 @@ public class DetectionService
         {
             result.CellLabel = cell.Label;
         }
+
+        int visibleJoints;
+        result.IsRealPerson = LooksLikeRealPerson(person, out visibleJoints);
+        result.VisibleJoints = visibleJoints;
         return result;
     }
 }

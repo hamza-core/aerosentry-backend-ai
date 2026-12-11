@@ -17,6 +17,45 @@ public class DetectionSession
     private readonly object _recentLock = new object();
     private const int MaxRecent = 12;
 
+    // For each of the last analysed pictures: was a real person (not only a hand or an arm) in it? Newest last.
+    private readonly List<bool> _realPerson = new List<bool>();
+    private const int MaxRealPersonHistory = 50;
+
+    // The ML alarm stays on for a while. These say whether we already made an alert for the CURRENT alarm,
+    // and whether we already logged that it was ignored (so the log says it once, not 5 times a second).
+    public bool AlertedThisAlarm { get; set; }
+    public bool IgnoredThisAlarm { get; set; }
+
+    public void RememberRealPerson(bool seen)
+    {
+        lock (_recentLock)
+        {
+            _realPerson.Add(seen);
+            if (_realPerson.Count > MaxRealPersonHistory)
+            {
+                _realPerson.RemoveAt(0);
+            }
+        }
+    }
+
+    // In how many of the last `pictures` analysed pictures was a real person?
+    public int RealPersonCount(int pictures)
+    {
+        lock (_recentLock)
+        {
+            var count = 0;
+            var start = Math.Max(0, _realPerson.Count - pictures);
+            for (var i = start; i < _realPerson.Count; i++)
+            {
+                if (_realPerson[i])
+                {
+                    count++;
+                }
+            }
+            return count;
+        }
+    }
+
     public void Remember(RecognitionFrame frame)
     {
         lock (_recentLock)

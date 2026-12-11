@@ -9,10 +9,12 @@ namespace AeroSentry.Api.Controllers;
 public class LaserGridsController : BaseController
 {
     private readonly LaserGridService _laserGridService;
+    private readonly LaserService _laserService;
 
-    public LaserGridsController(LaserGridService laserGridService)
+    public LaserGridsController(LaserGridService laserGridService, LaserService laserService)
     {
         _laserGridService = laserGridService;
+        _laserService = laserService;
     }
 
     // POST /api/v1/laser-grids/create?propertyId=...
@@ -56,5 +58,35 @@ public class LaserGridsController : BaseController
     {
         await _laserGridService.DeleteAsync(CallerId, propertyId, gridId);
         return NoContent();
+    }
+
+    // ---- the real lasers ----
+
+    // GET /api/v1/laser-grids/live?propertyId=...&gridId=...
+    // The grid right now: cut beams and where someone stands. After this, follow the SignalR event "LaserState".
+    [HttpGet("live")]
+    public async Task<IActionResult> Live(Guid propertyId, Guid gridId)
+    {
+        var state = await _laserService.GetLiveAsync(CallerId, CallerRole, propertyId, gridId);
+        return Ok(state);
+    }
+
+    // GET /api/v1/laser-grids/cuts?propertyId=...&gridId=...&take=50
+    // The log of cuts, newest first.
+    [HttpGet("cuts")]
+    public async Task<IActionResult> Cuts(Guid propertyId, Guid gridId, int take = 50)
+    {
+        var cuts = await _laserService.ListCutsAsync(CallerId, CallerRole, propertyId, gridId, take);
+        return Ok(cuts);
+    }
+
+    // POST /api/v1/laser-grids/simulate?propertyId=...&gridId=...    body: { "cutX": [1], "cutY": [2] }
+    // Pretend beams are cut (drone coordinates), to test without the real lasers. Empty lists = all clear.
+    [HttpPost("simulate")]
+    [Authorize(Roles = "Admin")]
+    public async Task<IActionResult> Simulate(Guid propertyId, Guid gridId, LaserSimulateRequest request)
+    {
+        var state = await _laserService.SimulateAsync(CallerId, propertyId, gridId, request);
+        return Ok(state);
     }
 }

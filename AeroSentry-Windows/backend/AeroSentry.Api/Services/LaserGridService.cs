@@ -55,6 +55,7 @@ public class LaserGridService
         }
 
         var grid = new LaserGrid { Id = Guid.NewGuid(), PropertyId = propertyId };
+        await CheckLaserValuesAsync(request, null);
         CopyValues(grid, request);
 
         _db.LaserGrids.Add(grid);
@@ -84,6 +85,7 @@ public class LaserGridService
             throw new ApiException(409, "A linked square or a camera position would be outside the smaller grid");
         }
 
+        await CheckLaserValuesAsync(request, gridId);
         CopyValues(grid, request);
         await _db.SaveChangesAsync();
 
@@ -133,12 +135,72 @@ public class LaserGridService
         return grid;
     }
 
+    // The ESP32 name must be free, and the corner must be one of the four.
+    private async Task CheckLaserValuesAsync(LaserGridRequest request, Guid? gridId)
+    {
+        if (request.OriginCorner != null && CleanCorner(request.OriginCorner) == null)
+        {
+            throw new ApiException(400, "Origin corner must be TopLeft, TopRight, BottomLeft or BottomRight");
+        }
+
+        var deviceId = CleanDeviceId(request.DeviceId);
+        if (deviceId != null && deviceId.Contains(','))
+        {
+            throw new ApiException(400, "The device id can not contain a comma");
+        }
+        if (deviceId != null && await _db.LaserGrids.AnyAsync(g => g.DeviceId == deviceId && g.Id != gridId))
+        {
+            throw new ApiException(409, "Another laser grid already uses this device id");
+        }
+    }
+
+    // Empty means "no real lasers": stored as null.
+    private string? CleanDeviceId(string? deviceId)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId))
+        {
+            return null;
+        }
+        return deviceId.Trim();
+    }
+
+    // Nothing sent = TopLeft. Returns null for a value that is not a corner.
+    private string? CleanCorner(string? corner)
+    {
+        if (string.IsNullOrWhiteSpace(corner))
+        {
+            return LaserCorners.TopLeft;
+        }
+        foreach (var known in LaserCorners.All)
+        {
+            if (string.Equals(known, corner.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return known;
+            }
+        }
+        return null;
+    }
+
+    // DeviceId and OriginCorner are optional: older apps do not send them. When a field is MISSING (null),
+    // the grid keeps what it has; an EMPTY device id ("") removes the ESP32 from the grid.
     private void CopyValues(LaserGrid grid, LaserGridRequest request)
     {
         grid.Name = request.Name.Trim();
         grid.Rows = request.Rows;
         grid.Columns = request.Columns;
         grid.SquareSizeMeters = request.SquareSizeMeters;
+        if (request.DeviceId != null)
+        {
+            grid.DeviceId = CleanDeviceId(request.DeviceId);
+        }
+        if (request.OriginCorner != null)
+        {
+            var corner = CleanCorner(request.OriginCorner);
+            if (corner != null)
+            {
+                grid.OriginCorner = corner;
+            }
+        }
     }
 
     private LaserGridResponse CopyToResponse(LaserGrid grid)
@@ -150,6 +212,8 @@ public class LaserGridService
         response.Rows = grid.Rows;
         response.Columns = grid.Columns;
         response.SquareSizeMeters = grid.SquareSizeMeters;
+        response.DeviceId = grid.DeviceId;
+        response.OriginCorner = grid.OriginCorner;
         response.CreatedAtUtc = grid.CreatedAtUtc;
         return response;
     }

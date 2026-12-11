@@ -80,6 +80,13 @@ public class PersonService
     {
         var person = await FindPersonAsync(adminId, propertyId, personId);
 
+        // Old alerts keep the person's name as text, but must not point at a person who is gone.
+        var oldAlerts = await _db.Alerts.Where(a => a.RecognizedPersonId == personId).ToListAsync();
+        foreach (var alert in oldAlerts)
+        {
+            alert.RecognizedPersonId = null;
+        }
+
         // The photos and the face numbers are removed with the person (cascade): face data is deleted for good.
         _db.AuthorizedPeople.Remove(person);
         await _db.SaveChangesAsync();

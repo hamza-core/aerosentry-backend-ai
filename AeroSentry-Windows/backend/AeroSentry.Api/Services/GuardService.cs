@@ -96,6 +96,12 @@ public class GuardService
     {
         var guard = await FindGuardAsync(adminId, guardId);
 
+        // The alert history must always show who did what, so a guard who has handled alerts stays in the database.
+        if (await _db.AlertActions.AnyAsync(a => a.ByUserId == guardId))
+        {
+            throw new ApiException(409, "This guard has handled alerts, so the account can not be deleted. Suspend the guard instead");
+        }
+
         _db.Users.Remove(guard);   // the guard's property assignments are removed with it (cascade)
         await _db.SaveChangesAsync();
 

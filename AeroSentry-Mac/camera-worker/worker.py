@@ -146,6 +146,8 @@ def draw_preview(frame, result):
     if people is None:
         people = []
     for person in people:
+        if person.get("isRealPerson") is False:
+            continue                            # only a hand / an arm (the backend checked the body): not a person
         box = person.get("box")                 # [left, top, right, bottom] as fractions of the picture
         if box is None or len(box) != 4 or box[0] >= box[2] or box[1] >= box[3]:
             continue                            # a broken box (left past right): do not draw it
