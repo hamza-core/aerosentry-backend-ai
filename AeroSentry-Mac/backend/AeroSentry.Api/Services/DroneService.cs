@@ -9,9 +9,14 @@ namespace AeroSentry.Api.Services;
 // Drones: the registry (add, list, delete), sending a drone to a laser-grid square, calling it back, its live
 // status and its flight logs.
 //
-// A drone waits at home: the grid's drone corner. When the lasers see a person at (x,y) the first drone of that grid
-// takes off by itself, flies to that square, hovers there and follows the person when they move. When the beams are
-// clear again it hovers Drone:HoverSeconds more, then flies home and lands. A person can also send it or call it back.
+// The beams cut the grid into cells (4 beams = 5 x 5 cells). The drone knows where it is ONLY by counting the beams it
+// crosses: going out each beam adds 1, coming back takes 1 off, so it is always in cell (X beams crossed, Y beams crossed).
+// It moves one axis at a time (first X, then Y), so every step crosses exactly one beam.
+//
+// A drone waits at home: cell (0,0), the drone corner's cell. When the lasers see a person at beam crossing (x,y) the
+// first drone of that grid takes off by itself and flies to cell (x,y): the cell just before the person's beams (it
+// cannot count the beams the person has already cut). It hovers there and follows the person when they move. When the
+// beams are clear again it hovers Drone:HoverSeconds more, then flies home and lands. A person can also send it or call it back.
 //
 // For now every drone is SIMULATED: DroneSimulator calls TickAsync 5 times a second and this class moves the drone.
 // The real Raspberry Pi will later report its own position instead (see docs/FUTURE-WORK.md).
@@ -37,7 +42,7 @@ public class DroneService
 
     // ---- settings (appsettings.json, section "Drone") ----
 
-    // How fast the simulated drone flies, in squares per second.
+    // How fast the simulated drone flies, in cells per second.
     private double SquaresPerSecond
     {
         get { return _config.GetValue<double>("Drone:SimulatedSquaresPerSecond", 1.0); }
@@ -154,16 +159,17 @@ public class DroneService
 
     // ---- sending and calling back (admins and the property's guards) ----
 
-    // Sends the drone to square (x, y) of its grid, in drone coordinates.
+    // Sends the drone to cell (x, y) of its grid, in drone coordinates (0 to the number of beams on each axis).
     public async Task<DroneStatusResponse> DispatchAsync(Guid userId, string role, Guid propertyId, Guid droneId, int x, int y)
     {
         await CheckCanSeeAsync(userId, role, propertyId);
         var drone = await FindDroneAsync(propertyId, droneId);
 
-        if (x < 0 || x >= drone.LaserGrid.Columns || y < 0 || y >= drone.LaserGrid.Rows)
+        // 4 beams = cells 0 to 4
+        if (x < 0 || x > drone.LaserGrid.Columns || y < 0 || y > drone.LaserGrid.Rows)
         {
-            throw new ApiException(400, "The target must be inside the grid: x from 0 to " + (drone.LaserGrid.Columns - 1) +
-                                        ", y from 0 to " + (drone.LaserGrid.Rows - 1));
+            throw new ApiException(400, "The target must be a cell of the grid: x from 0 to " + drone.LaserGrid.Columns +
+                                        ", y from 0 to " + drone.LaserGrid.Rows);
         }
 
         await FlyToAsync(drone, x, y, DroneTriggers.Manual);
@@ -202,8 +208,8 @@ public class DroneService
 
     // ---- called by LaserService when the lasers change ----
 
-    // The lasers see a person at (x, y): the drone that is already flying over this grid follows them,
-    // otherwise the first drone of the grid takes off.
+    // The lasers see a person at beam crossing (x, y): the drone that is already flying over this grid follows them,
+    // otherwise the first drone of the grid takes off. It flies to cell (x, y), next to the person.
     public async Task FollowLaserAsync(LaserGrid grid, int x, int y)
     {
         if (!AutoDispatch)
@@ -283,7 +289,7 @@ public class DroneService
                 if (state.Status == DroneStatuses.Navigating && state.TargetX != null && state.TargetY != null)
                 {
                     changed = true;
-                    if (MoveTowards(state, state.TargetX.Value, state.TargetY.Value, step))
+                    if (StepTowards(state, state.TargetX.Value, state.TargetY.Value, step))
                     {
                         state.Status = DroneStatuses.Arrived;
                         state.LastTargetAtUtc = DateTime.UtcNow;     // the hover time starts now
@@ -305,7 +311,7 @@ public class DroneService
                 else if (state.Status == DroneStatuses.Returning)
                 {
                     changed = true;
-                    if (MoveTowards(state, DroneStatuses.Home, DroneStatuses.Home, step))
+                    if (StepTowards(state, (int)DroneStatuses.Home, (int)DroneStatuses.Home, step))
                     {
                         state.Status = DroneStatuses.Idle;
                         landed = true;
@@ -424,21 +430,58 @@ public class DroneService
         await _notifier.SendToPropertyAsync(drone.PropertyId, LiveEvent, status);
     }
 
-    // Moves the drone at most `step` squares in a straight line towards (x, y). True when it got there.
-    private bool MoveTowards(DroneLiveStore.DroneState state, double x, double y, double step)
+    // Moves the drone at most `step` cells towards cell (x, y): first along X, then along Y, so it crosses one beam
+    // at a time. Updates the beam counter whenever it crosses a beam. True when it is in the middle of the target cell.
+    private bool StepTowards(DroneLiveStore.DroneState state, int x, int y, double step)
     {
-        var dx = x - state.X;
-        var dy = y - state.Y;
-        var distance = Math.Sqrt(dx * dx + dy * dy);
-        if (distance <= step)
+        var left = step;
+        if (state.X != x)
         {
-            state.X = x;
-            state.Y = y;
-            return true;
+            state.X = MoveOneAxis(state.X, x, left);
+            UpdateCounter(state);
+            return false;
         }
-        state.X = state.X + dx / distance * step;
-        state.Y = state.Y + dy / distance * step;
-        return false;
+        if (state.Y != y)
+        {
+            state.Y = MoveOneAxis(state.Y, y, left);
+            UpdateCounter(state);
+            return false;
+        }
+        return true;
+    }
+
+    private double MoveOneAxis(double from, int to, double step)
+    {
+        if (Math.Abs(to - from) <= step)
+        {
+            return to;
+        }
+        if (to > from)
+        {
+            return from + step;
+        }
+        return from - step;
+    }
+
+    // The counter: beam k lies between cell k and cell k + 1, so the drone is past beam k once its position is over k + 0.5.
+    // Crossing a beam going out adds 1, crossing it coming back takes 1 off.
+    private void UpdateCounter(DroneLiveStore.DroneState state)
+    {
+        var countX = (int)Math.Floor(state.X + 0.5);
+        var countY = (int)Math.Floor(state.Y + 0.5);
+        if (countX != state.CountX)
+        {
+            // going out it crossed beam (new count - 1); coming back it crossed beam (new count)
+            var beam = Math.Min(countX, state.CountX);
+            state.LastCrossed = "X" + beam;
+            state.CountX = countX;
+        }
+        if (countY != state.CountY)
+        {
+            var beam = Math.Min(countY, state.CountY);
+            state.LastCrossed = "Y" + beam;
+            state.CountY = countY;
+        }
     }
 
     // The drone's live state; a drone seen for the first time is parked at home.
@@ -489,6 +532,10 @@ public class DroneService
         status.Status = state.Status;
         status.X = Math.Round(state.X, 3);
         status.Y = Math.Round(state.Y, 3);
+        status.CountX = state.CountX;
+        status.CountY = state.CountY;
+        status.LastCrossed = state.LastCrossed;
+        // cell c spans c to c + 1 beam spacings from the corner: its middle is c + 0.5 spacings
         status.XMeters = Math.Round((state.X + 0.5) * state.SquareSizeMeters, 2);
         status.YMeters = Math.Round((state.Y + 0.5) * state.SquareSizeMeters, 2);
         status.TargetX = state.TargetX;

@@ -18,9 +18,18 @@ public class DroneLiveStore
 
         public string Status { get; set; } = DroneStatuses.Idle;
 
-        // Position in squares, drone coordinates. Home = (-0.5, -0.5): the drone corner itself.
+        // Position in CELLS, drone coordinates. The beams cut the grid into cells: 4 beams = cells 0 to 4 on each axis.
+        // A whole number = the middle of that cell. Home = cell (0, 0), the drone corner's cell.
         public double X { get; set; } = DroneStatuses.Home;
         public double Y { get; set; } = DroneStatuses.Home;
+
+        // The drone's counter: how many X and Y beams it has crossed (cut) from home. Going out adds 1 per beam, coming
+        // back takes 1 off. This counter IS the drone's position: it is in cell (CountX, CountY).
+        public int CountX { get; set; }
+        public int CountY { get; set; }
+
+        // The beam it crossed last, for example "X1" (shown in the apps), and when.
+        public string? LastCrossed { get; set; }
 
         public int? TargetX { get; set; }
         public int? TargetY { get; set; }
@@ -72,6 +81,6 @@ public static class DroneStatuses
     public const string Arrived = "Arrived";
     public const string Returning = "Returning";
 
-    // Home is the drone corner: half a square outside square (0,0).
-    public const double Home = -0.5;
+    // Home is cell (0, 0): the drone corner's cell, before any beam.
+    public const double Home = 0;
 }

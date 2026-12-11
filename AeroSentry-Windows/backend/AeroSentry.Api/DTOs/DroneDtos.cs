@@ -15,8 +15,8 @@ public class DroneRequest
     public Guid LaserGridId { get; set; }
 }
 
-// POST /drones/dispatch. Both empty = fly to where the lasers see a person right now.
-// Drone coordinates: (0,0) is the grid's drone corner.
+// POST /drones/dispatch: the CELL to fly to. Both empty = fly next to where the lasers see a person right now.
+// Cells: the beams cut the grid into cells (4 beams = cells 0 to 4 on each axis); (0,0) is the drone corner's cell.
 public class DroneDispatchRequest
 {
     public int? X { get; set; }
@@ -50,16 +50,24 @@ public class DroneStatusResponse
     // "Returning" (flying home).
     public string Status { get; set; } = string.Empty;
 
-    // Position in squares (drone coordinates): 2.0 = over square 2. Home (the drone corner) is -0.5, -0.5,
-    // half a square outside square (0,0). Not whole numbers while flying.
+    // Position in cells (drone coordinates): 2.0 = the middle of cell 2. Home is cell (0, 0). Not whole numbers while
+    // it flies from one cell to the next.
     public double X { get; set; }
     public double Y { get; set; }
 
-    // The same position in metres from the drone corner.
+    // The drone's counter: X and Y beams crossed (cut) from home. It is in cell (CountX, CountY).
+    public int CountX { get; set; }
+    public int CountY { get; set; }
+
+    // The beam it crossed last, for example "X1" (null before the first one).
+    public string? LastCrossed { get; set; }
+
+    // The position in metres from the drone corner (the middle of the cell while it hovers).
     public double XMeters { get; set; }
     public double YMeters { get; set; }
 
-    // The square it flies to (empty when idle).
+    // The cell it flies to (empty when idle). For an intruder at beam crossing (x, y) it is cell (x, y): the cell just
+    // before the intruder's beams, because the drone cannot count beams that the intruder has already cut.
     public int? TargetX { get; set; }
     public int? TargetY { get; set; }
 

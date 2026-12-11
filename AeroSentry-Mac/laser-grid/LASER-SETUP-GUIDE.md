@@ -52,16 +52,17 @@ You **don't need** the Arduinos.
 
 ## B. Build the frame
 
-Make a square frame with **4 sides**. Pick the size first:
+Make a square frame with **4 sides**. The 4 X beams and 4 Y beams cut the ground into **5 × 5 equal cells**, so
+the beams sit 1, 2, 3 and 4 spacings from the drone's corner, and the frame is 5 spacings wide. Pick the size first:
 
 | Demo | Beam spacing | Frame size (inside) | "Square size" in the app |
 |---|---|---|---|
-| Tabletop model | 15 cm | about 60 × 60 cm | 0.15 |
-| Floor model | 50 cm | about 2 × 2 m | 0.5 |
-| Full size | 3 m | about 12 × 12 m | 3 |
+| Tabletop model | 15 cm | 75 × 75 cm | 0.15 |
+| Floor model | 50 cm | 2.5 × 2.5 m | 0.5 |
+| Full size | 3 m | 15 × 15 m | 3 |
 
-The beams run through the **middle** of each square: the first beam is half a spacing from the edge, then one every
-spacing. For 15 cm spacing, the beams sit at 7.5, 22.5, 37.5 and 52.5 cm from the corner.
+For 15 cm spacing, the beams sit at 15, 30, 45 and 60 cm from the corner. The drone always flies in the **middle of a
+cell** and knows which cell it is in by **counting the beams it crosses** (it cuts each beam briefly as it passes).
 
 ```
               TOP edge:   L1      L2      L3      L4          lasers, shining DOWN    (X beams)
@@ -335,13 +336,13 @@ On `update`, a missing `deviceId` or `originCorner` keeps the current value; `"d
   "columns": 4, "rows": 4, "squareSizeMeters": 0.15, "originCorner": "BottomLeft",
   "deviceId": "grid-1", "online": true, "lastSeenUtc": "2026-12-11T10:00:00Z",
   "cutX": [1], "cutY": [1],
-  "points": [ { "x": 1, "y": 1, "xMeters": 0.23, "yMeters": 0.23 } ],
+  "points": [ { "x": 1, "y": 1, "xMeters": 0.3, "yMeters": 0.3 } ],
   "simulated": false, "atUtc": "2026-12-11T10:00:00Z"
 }
 ```
 
 Coordinates count from `originCorner` = (0,0). `points` is empty when only one direction is cut.
-Metres = (coordinate + 0.5) × squareSizeMeters (each beam runs through the middle of its square).
+Metres = (coordinate + 1) × squareSizeMeters (the beams cut the grid into equal cells; beam 0 is one spacing from the corner).
 
 The ESP32 message (UDP port 4210): `AEROLASER,<deviceId>,<X beams>,<Y beams>`, for example `AEROLASER,grid-1,1011,1101`
 (1 = light reaches the receiver, 0 = cut; X1 and Y1 first).

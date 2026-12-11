@@ -292,11 +292,11 @@ public class LaserService
         return index;
     }
 
-    // Distance in metres from the drone's corner. Beam 0 runs through the middle of square 0,
-    // so it is half a square from the edge.
+    // Distance in metres from the drone's corner. The beams cut the grid into equal cells (4 beams = 5 x 5 cells),
+    // so beam 0 is one beam spacing from the corner, beam 1 two spacings, and so on.
     private double Meters(int coordinate, double squareSize)
     {
-        return Math.Round((coordinate + 0.5) * squareSize, 2);
+        return Math.Round((coordinate + 1) * squareSize, 2);
     }
 
     // ---- copying into responses ----

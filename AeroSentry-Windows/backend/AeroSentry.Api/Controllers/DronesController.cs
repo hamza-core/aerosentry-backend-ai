@@ -50,8 +50,9 @@ public class DronesController : BaseController
 
     // ---- missions (admins and the property's guards) ----
 
-    // POST /api/v1/drones/dispatch?propertyId=...&droneId=...    body: { "x": 2, "y": 1 }
-    // No x and y = fly to where the lasers see a person right now (409 when nobody is seen).
+    // POST /api/v1/drones/dispatch?propertyId=...&droneId=...    body: { "x": 2, "y": 1 }   (a CELL)
+    // No x and y = fly next to where the lasers see a person right now: person at beam crossing (x, y) -> cell (x, y)
+    // (409 when nobody is seen).
     [HttpPost("dispatch")]
     public async Task<IActionResult> Dispatch(Guid propertyId, Guid droneId, DroneDispatchRequest request)
     {
