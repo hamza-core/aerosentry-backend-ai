@@ -101,6 +101,10 @@ public class LaserGridService
         {
             throw new ApiException(409, "This laser grid is used by a wall");
         }
+        if (await _db.Drones.AnyAsync(d => d.LaserGridId == gridId))
+        {
+            throw new ApiException(409, "This laser grid is used by a drone");
+        }
 
         _db.LaserGrids.Remove(grid);
         await _db.SaveChangesAsync();

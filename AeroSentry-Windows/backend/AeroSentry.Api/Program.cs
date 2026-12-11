@@ -49,6 +49,7 @@ builder.Services.AddScoped<CameraService>();
 builder.Services.AddScoped<MediaMtxConfigService>();  // the video server's camera list
 builder.Services.AddScoped<LaserGridService>();
 builder.Services.AddScoped<LaserService>();           // the live laser grid: beam cuts -> position -> apps
+builder.Services.AddScoped<DroneService>();           // drones: registry, dispatch to a laser square, live status, flights
 builder.Services.AddScoped<WallService>();
 builder.Services.AddScoped<WallCellService>();
 builder.Services.AddScoped<DetectionService>();
@@ -65,6 +66,8 @@ builder.Services.AddSingleton<DetectionSessions>();   // which ML session belong
 builder.Services.AddSingleton<PreviewStore>();        // the latest live-preview picture of each wall
 builder.Services.AddSingleton<LaserLiveStore>();      // which laser beams are cut right now
 builder.Services.AddHostedService<LaserListener>();   // listens for the laser ESP32 on UDP port Laser:UdpPort
+builder.Services.AddSingleton<DroneLiveStore>();      // where each drone is right now
+builder.Services.AddHostedService<DroneSimulator>();  // moves the simulated drones 5 times a second
 builder.Services.AddSingleton<ConnectionTracker>();   // open live connections of each user, so they can be closed
 builder.Services.AddSingleton<IUserIdProvider, SubUserIdProvider>();   // SignalR: "send to user X" = the id in the token
 builder.Services.AddSignalR();

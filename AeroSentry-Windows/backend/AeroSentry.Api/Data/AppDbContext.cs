@@ -15,6 +15,8 @@ public class AppDbContext : DbContext
     public DbSet<Camera> Cameras => Set<Camera>();
     public DbSet<LaserGrid> LaserGrids => Set<LaserGrid>();
     public DbSet<LaserCut> LaserCuts => Set<LaserCut>();
+    public DbSet<Drone> Drones => Set<Drone>();
+    public DbSet<FlightLog> FlightLogs => Set<FlightLog>();
     public DbSet<Wall> Walls => Set<Wall>();
     public DbSet<WallCell> WallCells => Set<WallCell>();
     public DbSet<WallCellSquare> WallCellSquares => Set<WallCellSquare>();
@@ -147,6 +149,48 @@ public class AppDbContext : DbContext
             entity.HasOne(c => c.LaserGrid)
                   .WithMany()
                   .HasForeignKey(c => c.LaserGridId)
+                  .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<Drone>(entity =>
+        {
+            entity.Property(d => d.Name).HasMaxLength(100);
+
+            // No two drones in the same property may share a name.
+            entity.HasIndex(d => new { d.PropertyId, d.Name }).IsUnique();
+
+            entity.HasOne(d => d.Property)
+                  .WithMany()
+                  .HasForeignKey(d => d.PropertyId)
+                  .OnDelete(DeleteBehavior.Cascade);
+
+            // Restrict (NO ACTION): a grid is already deleted with its property, so a second cascade path to Drones
+            // is not allowed by SQL Server. LaserGridService refuses to delete a grid that a drone uses.
+            entity.HasOne(d => d.LaserGrid)
+                  .WithMany()
+                  .HasForeignKey(d => d.LaserGridId)
+                  .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<FlightLog>(entity =>
+        {
+            entity.Property(f => f.Trigger).HasMaxLength(20);
+            entity.Property(f => f.Result).HasMaxLength(20);
+
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_FlightLogs_Trigger", InList("Trigger", new[] { DroneTriggers.Laser, DroneTriggers.Manual }));
+                t.HasCheckConstraint("CK_FlightLogs_Result", "[Result] IS NULL OR " + InList("Result", new[] { "Completed", "Recalled" }));
+                t.HasCheckConstraint("CK_FlightLogs_Target", "[TargetX] >= 0 AND [TargetY] >= 0");
+            });
+
+            // The newest flights of a drone are read first.
+            entity.HasIndex(f => new { f.DroneId, f.StartedAtUtc });
+
+            // Deleting a drone deletes its flights.
+            entity.HasOne(f => f.Drone)
+                  .WithMany()
+                  .HasForeignKey(f => f.DroneId)
                   .OnDelete(DeleteBehavior.Cascade);
         });
 

@@ -324,6 +324,92 @@ namespace AeroSentry.Api.Migrations
                         });
                 });
 
+            modelBuilder.Entity("AeroSentry.Api.Models.Drone", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("IsSimulated")
+                        .HasColumnType("bit");
+
+                    b.Property<Guid>("LaserGridId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<Guid>("PropertyId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("LaserGridId");
+
+                    b.HasIndex("PropertyId", "Name")
+                        .IsUnique();
+
+                    b.ToTable("Drones");
+                });
+
+            modelBuilder.Entity("AeroSentry.Api.Models.FlightLog", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("ArrivedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("DroneId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("EndedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("FollowedMoves")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Result")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<bool>("Simulated")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTime>("StartedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("TargetX")
+                        .HasColumnType("int");
+
+                    b.Property<int>("TargetY")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Trigger")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DroneId", "StartedAtUtc");
+
+                    b.ToTable("FlightLogs", t =>
+                        {
+                            t.HasCheckConstraint("CK_FlightLogs_Result", "[Result] IS NULL OR [Result] IN ('Completed','Recalled')");
+
+                            t.HasCheckConstraint("CK_FlightLogs_Target", "[TargetX] >= 0 AND [TargetY] >= 0");
+
+                            t.HasCheckConstraint("CK_FlightLogs_Trigger", "[Trigger] IN ('Laser','Manual')");
+                        });
+                });
+
             modelBuilder.Entity("AeroSentry.Api.Models.LaserCut", b =>
                 {
                     b.Property<Guid>("Id")
@@ -803,6 +889,36 @@ namespace AeroSentry.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("Wall");
+                });
+
+            modelBuilder.Entity("AeroSentry.Api.Models.Drone", b =>
+                {
+                    b.HasOne("AeroSentry.Api.Models.LaserGrid", "LaserGrid")
+                        .WithMany()
+                        .HasForeignKey("LaserGridId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("AeroSentry.Api.Models.Property", "Property")
+                        .WithMany()
+                        .HasForeignKey("PropertyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("LaserGrid");
+
+                    b.Navigation("Property");
+                });
+
+            modelBuilder.Entity("AeroSentry.Api.Models.FlightLog", b =>
+                {
+                    b.HasOne("AeroSentry.Api.Models.Drone", "Drone")
+                        .WithMany()
+                        .HasForeignKey("DroneId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Drone");
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.LaserCut", b =>

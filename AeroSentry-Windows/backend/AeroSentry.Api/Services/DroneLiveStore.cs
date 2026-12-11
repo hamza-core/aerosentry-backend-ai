@@ -1,0 +1,77 @@
+using System.Collections.Concurrent;
+
+namespace AeroSentry.Api.Services;
+
+// Remembers, in memory, where each drone is RIGHT NOW and what it is doing. One object for the whole app (singleton).
+// The database keeps the drones and their flight logs, not this. After a restart every drone is parked at home again.
+public class DroneLiveStore
+{
+    public class DroneState
+    {
+        // Copied from the database when the state is made, so the simulator does not read the database 5 times a second.
+        public Guid DroneId { get; set; }
+        public Guid PropertyId { get; set; }
+        public Guid LaserGridId { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public double SquareSizeMeters { get; set; }
+        public bool IsSimulated { get; set; } = true;
+
+        public string Status { get; set; } = DroneStatuses.Idle;
+
+        // Position in squares, drone coordinates. Home = (-0.5, -0.5): the drone corner itself.
+        public double X { get; set; } = DroneStatuses.Home;
+        public double Y { get; set; } = DroneStatuses.Home;
+
+        public int? TargetX { get; set; }
+        public int? TargetY { get; set; }
+        public Guid? FlightId { get; set; }
+
+        // When it last got a target (hovering ends some seconds after this), and whether a person called it back.
+        public DateTime LastTargetAtUtc { get; set; } = DateTime.UtcNow;
+        public bool Recalled { get; set; }
+
+        // True while the lasers still see the person it was sent to (then it keeps hovering).
+        public bool PersonSeen { get; set; }
+        public DateTime ChangedAtUtc { get; set; } = DateTime.UtcNow;
+    }
+
+    // droneId -> its state
+    private readonly ConcurrentDictionary<Guid, DroneState> _drones = new ConcurrentDictionary<Guid, DroneState>();
+
+    // The state of a drone, or null when it has none yet (then it is parked at home).
+    public DroneState? Find(Guid droneId)
+    {
+        DroneState? state;
+        if (_drones.TryGetValue(droneId, out state))
+        {
+            return state;
+        }
+        return null;
+    }
+
+    public DroneState Add(DroneState state)
+    {
+        return _drones.GetOrAdd(state.DroneId, state);
+    }
+
+    public void Remove(Guid droneId)
+    {
+        _drones.TryRemove(droneId, out _);
+    }
+
+    public List<DroneState> All()
+    {
+        return _drones.Values.ToList();
+    }
+}
+
+public static class DroneStatuses
+{
+    public const string Idle = "Idle";
+    public const string Navigating = "Navigating";
+    public const string Arrived = "Arrived";
+    public const string Returning = "Returning";
+
+    // Home is the drone corner: half a square outside square (0,0).
+    public const double Home = -0.5;
+}

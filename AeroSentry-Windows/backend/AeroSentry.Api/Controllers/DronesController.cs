@@ -1,102 +1,104 @@
+using AeroSentry.Api.DTOs;
+using AeroSentry.Api.Helpers;
+using AeroSentry.Api.Services;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace AeroSentry.Api.Controllers;
 
-// PLANNED, NOT IMPLEMENTED YET (Feature 8: drone).
-// Every function here answers 501 Not Implemented. They exist so the app teams can see the planned
-// function names and show a "not available yet" state. Names and parameters may still change.
-// How the backend talks to the Raspberry Pi is not decided yet: see docs/FUTURE-WORK.md.
+// Drones (Feature 8). For now every drone is SIMULATED by the backend; see DroneService.
+// Live position: the SignalR event "DroneStatusChanged" on /hubs/alerts.
 [Route("api/v1/drones")]
 public class DronesController : BaseController
 {
-    private IActionResult NotYet()
+    private readonly DroneService _droneService;
+    private readonly LaserService _laserService;
+
+    public DronesController(DroneService droneService, LaserService laserService)
     {
-        return Problem(
-            statusCode: StatusCodes.Status501NotImplemented,
-            title: "Drone control is not implemented yet",
-            detail: "Planned for later, when the drone hardware is stable. See docs/FUTURE-WORK.md.");
+        _droneService = droneService;
+        _laserService = laserService;
     }
 
     // ---- registry ----
 
     // GET /api/v1/drones/list?propertyId=...
     [HttpGet("list")]
-    public IActionResult List(Guid propertyId)
+    public async Task<IActionResult> List(Guid propertyId)
     {
-        return NotYet();
+        var drones = await _droneService.ListAsync(CallerId, CallerRole, propertyId);
+        return Ok(drones);
     }
 
-    // POST /api/v1/drones/create?propertyId=...      (Admin)
+    // POST /api/v1/drones/create?propertyId=...      body: { "name": "Drone 1", "laserGridId": "..." }
     [HttpPost("create")]
-    public IActionResult Create(Guid propertyId)
+    [Authorize(Roles = "Admin")]
+    public async Task<IActionResult> Create(Guid propertyId, DroneRequest request)
     {
-        return NotYet();
+        var drone = await _droneService.CreateAsync(CallerId, propertyId, request);
+        return StatusCode(201, drone);
     }
 
-    // DELETE /api/v1/drones/delete?propertyId=...&droneId=...      (Admin)
+    // DELETE /api/v1/drones/delete?propertyId=...&droneId=...
     [HttpDelete("delete")]
-    public IActionResult Delete(Guid propertyId, Guid droneId)
+    [Authorize(Roles = "Admin")]
+    public async Task<IActionResult> Delete(Guid propertyId, Guid droneId)
     {
-        return NotYet();
+        await _droneService.DeleteAsync(CallerId, propertyId, droneId);
+        return NoContent();
     }
 
-    // ---- missions ----
+    // ---- missions (admins and the property's guards) ----
 
-    // POST /api/v1/drones/dispatch?alertId=...       send a drone to the alert's grid cell
+    // POST /api/v1/drones/dispatch?propertyId=...&droneId=...    body: { "x": 2, "y": 1 }
+    // No x and y = fly to where the lasers see a person right now (409 when nobody is seen).
     [HttpPost("dispatch")]
-    public IActionResult Dispatch(Guid alertId)
+    public async Task<IActionResult> Dispatch(Guid propertyId, Guid droneId, DroneDispatchRequest request)
     {
-        return NotYet();
+        int x;
+        int y;
+        if (request.X != null && request.Y != null)
+        {
+            x = request.X.Value;
+            y = request.Y.Value;
+        }
+        else
+        {
+            var drone = await _droneService.GetStatusAsync(CallerId, CallerRole, propertyId, droneId);
+            var laser = await _laserService.GetLiveAsync(CallerId, CallerRole, propertyId, drone.LaserGridId);
+            if (laser.Points.Count == 0)
+            {
+                throw new ApiException(409, "The lasers do not see anybody right now. Give x and y.");
+            }
+            x = laser.Points[0].X;
+            y = laser.Points[0].Y;
+        }
+
+        var status = await _droneService.DispatchAsync(CallerId, CallerRole, propertyId, droneId, x, y);
+        return Ok(status);
     }
 
-    // GET /api/v1/drones/get-status?propertyId=...&droneId=...    live status of one drone
+    // POST /api/v1/drones/recall?propertyId=...&droneId=...      fly home and land
+    [HttpPost("recall")]
+    public async Task<IActionResult> Recall(Guid propertyId, Guid droneId)
+    {
+        var status = await _droneService.RecallAsync(CallerId, CallerRole, propertyId, droneId);
+        return Ok(status);
+    }
+
+    // GET /api/v1/drones/get-status?propertyId=...&droneId=...
     [HttpGet("get-status")]
-    public IActionResult GetStatus(Guid propertyId, Guid droneId)
+    public async Task<IActionResult> GetStatus(Guid propertyId, Guid droneId)
     {
-        return NotYet();
+        var status = await _droneService.GetStatusAsync(CallerId, CallerRole, propertyId, droneId);
+        return Ok(status);
     }
 
-    // GET /api/v1/drones/list-flight-logs?propertyId=...&droneId=...
+    // GET /api/v1/drones/list-flight-logs?propertyId=...&droneId=...&take=20      newest first
     [HttpGet("list-flight-logs")]
-    public IActionResult ListFlightLogs(Guid propertyId, Guid droneId)
+    public async Task<IActionResult> ListFlightLogs(Guid propertyId, Guid droneId, int take = 20)
     {
-        return NotYet();
-    }
-
-    // ---- commands ----
-
-    // POST /api/v1/drones/return-home?propertyId=...&droneId=...
-    [HttpPost("return-home")]
-    public IActionResult ReturnHome(Guid propertyId, Guid droneId)
-    {
-        return NotYet();
-    }
-
-    // POST /api/v1/drones/emergency-land?propertyId=...&droneId=...
-    [HttpPost("emergency-land")]
-    public IActionResult EmergencyLand(Guid propertyId, Guid droneId)
-    {
-        return NotYet();
-    }
-
-    // POST /api/v1/drones/take-manual-control?propertyId=...&droneId=...    pauses autonomous flight
-    [HttpPost("take-manual-control")]
-    public IActionResult TakeManualControl(Guid propertyId, Guid droneId)
-    {
-        return NotYet();
-    }
-
-    // POST /api/v1/drones/send-controls?propertyId=...&droneId=...    joystick values while in manual control
-    [HttpPost("send-controls")]
-    public IActionResult SendControls(Guid propertyId, Guid droneId)
-    {
-        return NotYet();
-    }
-
-    // POST /api/v1/drones/release-manual-control?propertyId=...&droneId=...    resume the mission
-    [HttpPost("release-manual-control")]
-    public IActionResult ReleaseManualControl(Guid propertyId, Guid droneId)
-    {
-        return NotYet();
+        var flights = await _droneService.ListFlightLogsAsync(CallerId, CallerRole, propertyId, droneId, take);
+        return Ok(flights);
     }
 }

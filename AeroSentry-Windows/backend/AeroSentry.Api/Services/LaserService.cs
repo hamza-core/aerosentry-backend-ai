@@ -27,14 +27,17 @@ public class LaserService
     private readonly LaserLiveStore _store;
     private readonly AlertNotifier _notifier;
     private readonly IConfiguration _config;
+    private readonly DroneService _drones;
 
-    public LaserService(AppDbContext db, AccessService access, LaserLiveStore store, AlertNotifier notifier, IConfiguration config)
+    public LaserService(AppDbContext db, AccessService access, LaserLiveStore store, AlertNotifier notifier, IConfiguration config,
+        DroneService drones)
     {
         _db = db;
         _access = access;
         _store = store;
         _notifier = notifier;
         _config = config;
+        _drones = drones;
     }
 
     // ---- from the ESP32 ----
@@ -225,6 +228,19 @@ public class LaserService
         }
 
         await _notifier.SendToPropertyAsync(grid.PropertyId, LiveEvent, response);
+
+        // The drones of this grid follow the person (or start their way home when the beams are clear).
+        if (cutsChanged)
+        {
+            if (response.Points.Count > 0)
+            {
+                await _drones.FollowLaserAsync(grid, response.Points[0].X, response.Points[0].Y);
+            }
+            else
+            {
+                _drones.LaserCleared(grid);
+            }
+        }
         return response;
     }
 
