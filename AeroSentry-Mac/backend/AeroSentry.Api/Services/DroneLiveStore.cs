@@ -39,7 +39,11 @@ public class DroneLiveStore
         public DateTime LastTargetAtUtc { get; set; } = DateTime.UtcNow;
         public bool Recalled { get; set; }
 
-        // True while the lasers still see the person it was sent to (then it keeps hovering).
+        // The squares still to visit after the current target, in order (a wall section's laser route). Parallel lists.
+        public List<int> RouteX { get; set; } = new List<int>();
+        public List<int> RouteY { get; set; } = new List<int>();
+
+        // Not used by laser-tracked drones (their hover is up to the real drone).
         public bool PersonSeen { get; set; }
         public DateTime ChangedAtUtc { get; set; } = DateTime.UtcNow;
     }

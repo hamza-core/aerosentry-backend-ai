@@ -13,13 +13,15 @@ public class AlertService
     private readonly AccessService _access;
     private readonly AlertNotifier _notifier;
     private readonly ILogger<AlertService> _logger;
+    private readonly DroneService _drones;
 
-    public AlertService(AppDbContext db, AccessService access, AlertNotifier notifier, ILogger<AlertService> logger)
+    public AlertService(AppDbContext db, AccessService access, AlertNotifier notifier, ILogger<AlertService> logger, DroneService drones)
     {
         _db = db;
         _access = access;
         _notifier = notifier;
         _logger = logger;
+        _drones = drones;
     }
 
     // Called by the detection service for every alarm. `detection` is not saved yet: the event and its alert are
@@ -50,6 +52,17 @@ public class AlertService
         var response = await LoadResponseAsync(alert.Id);
 
         await PushAsync(response, "AlertRaised");
+
+        // The camera saw a person at a wall section: send the drone to the laser cells mapped to that section. A problem
+        // with the drone must never stop the alert itself.
+        try
+        {
+            await _drones.DispatchForAlertAsync(alert);
+        }
+        catch (Exception error)
+        {
+            _logger.LogWarning("Could not send the drone for alert {Number}: {Message}", alert.Number, error.Message);
+        }
 
         return response;
     }

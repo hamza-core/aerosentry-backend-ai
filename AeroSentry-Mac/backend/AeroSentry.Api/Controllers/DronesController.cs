@@ -50,32 +50,16 @@ public class DronesController : BaseController
 
     // ---- missions (admins and the property's guards) ----
 
-    // POST /api/v1/drones/dispatch?propertyId=...&droneId=...    body: { "x": 2, "y": 1 }   (a CELL)
-    // No x and y = fly to the cell where the lasers see a person right now (X beam x and Y beam y cut -> cell (x, y))
-    // (409 when nobody is seen).
+    // POST /api/v1/drones/dispatch?propertyId=...&droneId=...    body: { "x": 2, "y": 1 }   (a CELL, drone coordinates)
     [HttpPost("dispatch")]
     public async Task<IActionResult> Dispatch(Guid propertyId, Guid droneId, DroneDispatchRequest request)
     {
-        int x;
-        int y;
-        if (request.X != null && request.Y != null)
+        if (request.X == null || request.Y == null)
         {
-            x = request.X.Value;
-            y = request.Y.Value;
-        }
-        else
-        {
-            var drone = await _droneService.GetStatusAsync(CallerId, CallerRole, propertyId, droneId);
-            var laser = await _laserService.GetLiveAsync(CallerId, CallerRole, propertyId, drone.LaserGridId);
-            if (laser.Points.Count == 0)
-            {
-                throw new ApiException(409, "The lasers do not see anybody right now. Give x and y.");
-            }
-            x = laser.Points[0].X;
-            y = laser.Points[0].Y;
+            throw new ApiException(400, "Give the cell to fly to: x and y");
         }
 
-        var status = await _droneService.DispatchAsync(CallerId, CallerRole, propertyId, droneId, x, y);
+        var status = await _droneService.DispatchAsync(CallerId, CallerRole, propertyId, droneId, request.X.Value, request.Y.Value);
         return Ok(status);
     }
 

@@ -13,9 +13,13 @@ public class DroneRequest
     // The laser grid the drone flies over.
     [Required]
     public Guid LaserGridId { get; set; }
+
+    // true (default) = simulated: the backend flies it by itself. false = a REAL drone: it flies through the laser grid and
+    // the backend only learns where it is from the beams it cuts (a hand or an object cutting the beams stands in for it).
+    public bool IsSimulated { get; set; } = true;
 }
 
-// POST /drones/dispatch: the CELL to fly to. Both empty = fly next to where the lasers see a person right now.
+// POST /drones/dispatch: the CELL to fly to.
 // Cells: the beams cut the grid into cells (4 beams = cells 0 to 4 on each axis); (0,0) is the drone corner's cell.
 public class DroneDispatchRequest
 {
@@ -66,8 +70,8 @@ public class DroneStatusResponse
     public double XMeters { get; set; }
     public double YMeters { get; set; }
 
-    // The cell it flies to (empty when idle). For an intruder in cell (x, y) it is that same cell: its far edges are the
-    // intruder's beams, so the drone gets there without crossing a beam the intruder has already cut.
+    // The cell it flies to (empty when idle). For an intruder it is the intruder's cell: the cell after the beams they cut,
+    // which is also where the drone's beam counter ends up when it crosses those same beams.
     public int? TargetX { get; set; }
     public int? TargetY { get; set; }
 

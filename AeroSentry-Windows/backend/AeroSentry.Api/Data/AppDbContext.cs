@@ -179,7 +179,7 @@ public class AppDbContext : DbContext
 
             entity.ToTable(t =>
             {
-                t.HasCheckConstraint("CK_FlightLogs_Trigger", InList("Trigger", new[] { DroneTriggers.Laser, DroneTriggers.Manual }));
+                t.HasCheckConstraint("CK_FlightLogs_Trigger", InList("Trigger", new[] { DroneTriggers.Laser, DroneTriggers.Manual, DroneTriggers.Alert }));
                 t.HasCheckConstraint("CK_FlightLogs_Result", "[Result] IS NULL OR " + InList("Result", new[] { "Completed", "Recalled" }));
                 t.HasCheckConstraint("CK_FlightLogs_Target", "[TargetX] >= 0 AND [TargetY] >= 0");
             });

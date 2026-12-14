@@ -79,14 +79,4 @@ public class LaserGridsController : BaseController
         var cuts = await _laserService.ListCutsAsync(CallerId, CallerRole, propertyId, gridId, take);
         return Ok(cuts);
     }
-
-    // POST /api/v1/laser-grids/simulate?propertyId=...&gridId=...    body: { "cutX": [1], "cutY": [2] }
-    // Pretend beams are cut (drone coordinates), to test without the real lasers. Empty lists = all clear.
-    [HttpPost("simulate")]
-    [Authorize(Roles = "Admin")]
-    public async Task<IActionResult> Simulate(Guid propertyId, Guid gridId, LaserSimulateRequest request)
-    {
-        var state = await _laserService.SimulateAsync(CallerId, propertyId, gridId, request);
-        return Ok(state);
-    }
 }

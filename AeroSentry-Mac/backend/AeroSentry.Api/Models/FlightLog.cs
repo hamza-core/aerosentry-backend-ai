@@ -28,6 +28,7 @@ public class FlightLog
 
 public static class DroneTriggers
 {
-    public const string Laser = "Laser";
-    public const string Manual = "Manual";
+    public const string Laser = "Laser";      // old rows: the drone was sent when the lasers saw a person (no longer used)
+    public const string Manual = "Manual";    // a person sent it
+    public const string Alert = "Alert";      // an alert at a wall section: the drone was sent to its mapped laser cell
 }

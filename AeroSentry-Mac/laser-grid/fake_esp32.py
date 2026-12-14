@@ -5,11 +5,14 @@ before the lasers are built. Uses only Python's standard library (no pip install
     python fake_esp32.py                      # grid-1, broadcast, then type beams to cut
     python fake_esp32.py --device grid-1 --to 192.168.0.111
 
-Type which beams are cut (hardware numbers, X1..X4 and Y1..Y4), for example:
-    x2 y3        -> X beam 2 and Y beam 3 are cut (someone stands where they cross)
-    x2           -> only X beam 2 is cut
+The drone cuts a beam each time it crosses one, and the backend counts the crossings to know its cell
+(forward = one cell on, the same beam again = back). Type which beams are cut right now (hardware numbers X1..X4 and Y1..Y4):
+    x1           -> beam X1 is cut: the drone crossed it (cell 0 -> 1)
     clear        -> every beam is fine again
+    x1           -> cut again: the drone crossed it BACK (cell 1 -> 0)
+    x2 y1        -> two beams cut at once
     quit
+(Use a REAL drone on the grid: Drones page > Add drone > "Real drone", or nothing follows the beams.)
 """
 
 import argparse

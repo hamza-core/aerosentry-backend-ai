@@ -13,13 +13,16 @@ namespace AeroSentry.Api.Services;
 // crosses: going out each beam adds 1, coming back takes 1 off, so it is always in cell (X beams crossed, Y beams crossed).
 // It moves one axis at a time (first X, then Y), so every step crosses exactly one beam.
 //
-// A drone waits at home: cell (0,0), the drone corner's cell. When the lasers see a person at beam crossing (x,y) the
-// first drone of that grid takes off by itself and flies to cell (x,y): the cell just before the person's beams (it
-// cannot count the beams the person has already cut). It hovers there and follows the person when they move. When the
-// beams are clear again it hovers Drone:HoverSeconds more, then flies home and lands. A person can also send it or call it back.
+// A drone waits at home: cell (0,0), the drone corner's cell. When a camera raises an ALERT at a wall section (A1, A2 ...),
+// the drone of that wall's laser grid is sent to the cells mapped to that section (its laser route, in order). A person
+// can also send it to a cell or call it back.
 //
-// For now every drone is SIMULATED: DroneSimulator calls TickAsync 5 times a second and this class moves the drone.
-// The real Raspberry Pi will later report its own position instead (see docs/FUTURE-WORK.md).
+// Two kinds of drone (Drone.IsSimulated):
+//   - SIMULATED: DroneSimulator calls TickAsync 5 times a second and this class flies it, counting beams as it goes.
+//   - REAL (IsSimulated = false): it flies through the laser grid by itself (no GPS). Each beam it cuts reaches the backend
+//     through LaserService, which counts the crossings (DronePositionTracker) and calls ApplyLaserPositionAsync here:
+//     that moves its marker, and says "Arrived" when it is in the target cell. (An object or a hand cutting the beams
+//     stands in for the drone while testing.)
 // Every change is pushed to the apps as the SignalR event "DroneStatusChanged".
 public class DroneService
 {
@@ -52,12 +55,6 @@ public class DroneService
     private double HoverSeconds
     {
         get { return _config.GetValue<double>("Drone:HoverSeconds", 20); }
-    }
-
-    // Send the drone by itself when the lasers see a person.
-    private bool AutoDispatch
-    {
-        get { return _config.GetValue<bool>("Drone:AutoDispatchOnLaserCut", true); }
     }
 
     // ---- the registry ----
@@ -106,7 +103,7 @@ public class DroneService
         drone.Name = name;
         drone.LaserGridId = grid.Id;
         drone.LaserGrid = grid;
-        drone.IsSimulated = true;
+        drone.IsSimulated = request.IsSimulated;
         _db.Drones.Add(drone);
         await _db.SaveChangesAsync();
 
@@ -197,6 +194,8 @@ public class DroneService
             state.Status = DroneStatuses.Returning;
             state.TargetX = null;
             state.TargetY = null;
+            state.RouteX.Clear();
+            state.RouteY.Clear();
             state.Recalled = true;
             state.ChangedAtUtc = DateTime.UtcNow;
             status = CopyToStatus(state);
@@ -206,62 +205,221 @@ public class DroneService
         return status;
     }
 
-    // ---- called by LaserService when the lasers change ----
+    // ---- called by AlertService when a camera raises an alert ----
 
-    // The lasers see a person at beam crossing (x, y): the drone that is already flying over this grid follows them,
-    // otherwise the first drone of the grid takes off. It flies to cell (x, y), next to the person.
-    public async Task FollowLaserAsync(LaserGrid grid, int x, int y)
+    // A camera saw a person at wall section `alert.CellLabel` (A1, A2 ...). The section is mapped to laser-grid squares
+    // (its route, Order 0 first). The drone of that wall's grid flies to the first square, then visits the others in order.
+    // Nothing is sent when the alert is for an authorized person, the section has no route, or the grid has no drone.
+    public async Task DispatchForAlertAsync(Alert alert)
     {
-        if (!AutoDispatch)
+        if (alert.AutoResponseSkipped || alert.CellId == null)
         {
             return;
         }
 
-        var drones = await _db.Drones
-            .Include(d => d.LaserGrid)
+        var wall = await _db.Walls.AsNoTracking().FirstOrDefaultAsync(w => w.Id == alert.WallId);
+        if (wall == null || wall.LaserGridId == null)
+        {
+            return;
+        }
+        var grid = await _db.LaserGrids.AsNoTracking().FirstOrDefaultAsync(g => g.Id == wall.LaserGridId.Value);
+        var squares = await _db.WallCellSquares.AsNoTracking()
+            .Where(q => q.WallCellId == alert.CellId.Value && q.LaserGridId == wall.LaserGridId.Value)
+            .OrderBy(q => q.Order)
+            .ToListAsync();
+        if (grid == null || squares.Count == 0)
+        {
+            return;
+        }
+
+        // Prefer a drone that is already in the air, then a real drone, then the first one.
+        var drones = await _db.Drones.Include(d => d.LaserGrid)
             .Where(d => d.LaserGridId == grid.Id)
-            .OrderBy(d => d.CreatedAtUtc)
+            .OrderBy(d => d.IsSimulated).ThenBy(d => d.CreatedAtUtc)
             .ToListAsync();
         if (drones.Count == 0)
         {
             return;
         }
-
-        // Prefer a drone that is already in the air.
-        Drone chosen = drones[0];
+        var chosen = drones[0];
         foreach (var drone in drones)
         {
-            var state = GetState(drone);
-            if (state.Status != DroneStatuses.Idle)
+            if (GetState(drone).Status != DroneStatuses.Idle)
             {
                 chosen = drone;
                 break;
             }
         }
 
-        await FlyToAsync(chosen, x, y, DroneTriggers.Laser);
-        var chosenState = GetState(chosen);
-        lock (chosenState)
+        // Grid squares are drawn as seen from above (row 0 at the top, column 0 at the left). The drone counts from its own
+        // corner, so squares are flipped to drone cells (the same flip the laser numbers use).
+        var cellsX = new List<int>();
+        var cellsY = new List<int>();
+        foreach (var square in squares)
         {
-            chosenState.PersonSeen = true;
+            cellsX.Add(ToDroneCell(grid, square.Col, true));
+            cellsY.Add(ToDroneCell(grid, square.Row, false));
+        }
+
+        await FlyToAsync(chosen, cellsX[0], cellsY[0], DroneTriggers.Alert);
+        var state = GetState(chosen);
+        lock (state)
+        {
+            state.RouteX.Clear();
+            state.RouteY.Clear();
+            for (var i = 1; i < cellsX.Count; i++)
+            {
+                state.RouteX.Add(cellsX[i]);
+                state.RouteY.Add(cellsY[i]);
+            }
         }
     }
 
-    // The beams are clear again: from now on the drones of this grid hover HoverSeconds more, then fly home.
-    public void LaserCleared(LaserGrid grid)
+    // A square of the picture (column or row, counted from the top-left) -> the drone's cell number.
+    private int ToDroneCell(LaserGrid grid, int number, bool isX)
     {
-        foreach (var state in _store.All())
+        if (isX && (grid.OriginCorner == LaserCorners.TopRight || grid.OriginCorner == LaserCorners.BottomRight))
         {
-            if (state.LaserGridId != grid.Id)
+            return grid.Columns - number;
+        }
+        if (!isX && (grid.OriginCorner == LaserCorners.BottomLeft || grid.OriginCorner == LaserCorners.BottomRight))
+        {
+            return grid.Rows - number;
+        }
+        return number;
+    }
+
+    // ---- called by LaserService when the drone cuts a laser beam ----
+
+    // The drone crossed a beam, and the laser tracker worked out the cell it is in (null = still cell 0 on that axis).
+    // Moves the marker of the REAL drone of this grid, and notices when it has reached its target (then it goes on to the
+    // next square of the route) or is back home.
+    public async Task ApplyLaserPositionAsync(LaserGrid grid, int? x, int? y, string lastBeam)
+    {
+        var drones = await _db.Drones.Include(d => d.LaserGrid)
+            .Where(d => d.LaserGridId == grid.Id && !d.IsSimulated)
+            .OrderBy(d => d.CreatedAtUtc)
+            .ToListAsync();
+        if (drones.Count == 0)
+        {
+            return;
+        }
+        var chosen = drones[0];
+        foreach (var drone in drones)
+        {
+            if (GetState(drone).Status != DroneStatuses.Idle)
             {
-                continue;
-            }
-            lock (state)
-            {
-                state.PersonSeen = false;
-                state.LastTargetAtUtc = DateTime.UtcNow;
+                chosen = drone;
+                break;
             }
         }
+
+        var state = GetState(chosen);
+        DroneStatusResponse status;
+        Guid? arrivedFlight = null;
+        Guid? endedFlight = null;
+        var recalled = false;
+        lock (state)
+        {
+            state.X = 0;
+            state.Y = 0;
+            if (x != null)
+            {
+                state.X = x.Value;
+            }
+            if (y != null)
+            {
+                state.Y = y.Value;
+            }
+            state.CountX = (int)state.X;
+            state.CountY = (int)state.Y;
+            if (lastBeam != "")
+            {
+                state.LastCrossed = lastBeam;
+            }
+
+            var atHome = state.X == DroneStatuses.Home && state.Y == DroneStatuses.Home;
+            if (state.TargetX != null && state.TargetY != null)
+            {
+                if (state.X == state.TargetX.Value && state.Y == state.TargetY.Value)
+                {
+                    if (TryAdvanceRoute(state))
+                    {
+                        state.Status = DroneStatuses.Navigating;      // on to the next square of the route
+                    }
+                    else
+                    {
+                        if (state.Status != DroneStatuses.Arrived)
+                        {
+                            arrivedFlight = state.FlightId;
+                        }
+                        state.Status = DroneStatuses.Arrived;
+                        state.LastTargetAtUtc = DateTime.UtcNow;
+                    }
+                }
+                else
+                {
+                    state.Status = DroneStatuses.Navigating;
+                }
+            }
+            else if (atHome)
+            {
+                if (state.Status != DroneStatuses.Idle)
+                {
+                    endedFlight = state.FlightId;
+                    recalled = state.Recalled;
+                }
+                state.Status = DroneStatuses.Idle;
+                state.FlightId = null;
+                state.Recalled = false;
+            }
+            else if (state.Status != DroneStatuses.Returning)
+            {
+                state.Status = DroneStatuses.Arrived;     // flying without a target: just report where it is
+            }
+            state.ChangedAtUtc = DateTime.UtcNow;
+            status = CopyToStatus(state);
+        }
+
+        if (arrivedFlight != null)
+        {
+            var flight = await _db.FlightLogs.FirstOrDefaultAsync(f => f.Id == arrivedFlight.Value);
+            if (flight != null && flight.ArrivedAtUtc == null)
+            {
+                flight.ArrivedAtUtc = DateTime.UtcNow;
+                await _db.SaveChangesAsync();
+            }
+        }
+        if (endedFlight != null)
+        {
+            var flight = await _db.FlightLogs.FirstOrDefaultAsync(f => f.Id == endedFlight.Value);
+            if (flight != null)
+            {
+                flight.EndedAtUtc = DateTime.UtcNow;
+                flight.Result = "Completed";
+                if (recalled)
+                {
+                    flight.Result = "Recalled";
+                }
+                await _db.SaveChangesAsync();
+            }
+        }
+
+        await _notifier.SendToPropertyAsync(state.PropertyId, LiveEvent, status);
+    }
+
+    // Takes the next square of the route as the new target. False when the route is finished.
+    private bool TryAdvanceRoute(DroneLiveStore.DroneState state)
+    {
+        if (state.RouteX.Count == 0)
+        {
+            return false;
+        }
+        state.TargetX = state.RouteX[0];
+        state.TargetY = state.RouteY[0];
+        state.RouteX.RemoveAt(0);
+        state.RouteY.RemoveAt(0);
+        return true;
     }
 
     // ---- the simulation: DroneSimulator calls this 5 times a second ----
@@ -291,10 +449,13 @@ public class DroneService
                     changed = true;
                     if (StepTowards(state, state.TargetX.Value, state.TargetY.Value, step))
                     {
-                        state.Status = DroneStatuses.Arrived;
-                        state.LastTargetAtUtc = DateTime.UtcNow;     // the hover time starts now
-                        arrived = true;
-                        flightId = state.FlightId;
+                        if (!TryAdvanceRoute(state))             // the next square of the route, if there is one
+                        {
+                            state.Status = DroneStatuses.Arrived;
+                            state.LastTargetAtUtc = DateTime.UtcNow;     // the hover time starts now
+                            arrived = true;
+                            flightId = state.FlightId;
+                        }
                     }
                 }
                 else if (state.Status == DroneStatuses.Arrived)
@@ -399,6 +560,8 @@ public class DroneService
             state.Status = DroneStatuses.Navigating;
             state.TargetX = x;
             state.TargetY = y;
+            state.RouteX.Clear();
+            state.RouteY.Clear();
             state.Recalled = false;
             state.LastTargetAtUtc = DateTime.UtcNow;
             state.ChangedAtUtc = DateTime.UtcNow;

@@ -6,7 +6,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AeroSentry.Api.Services;
 
-// The live laser grid: takes the beam states the ESP32 reports, works out the position, saves the log
+// The live laser grid: takes the beam states the ESP32 reports, works out where the DRONE is (it cuts a beam each time it
+// crosses one), tells the drone service, saves the log
 // and pushes "LaserState" to the apps over SignalR.
 //
 // Flow:  ESP32 --UDP--> LaserListener --> LaserService.HandleDeviceReportAsync --> LaserLiveStore (memory)
@@ -28,9 +29,10 @@ public class LaserService
     private readonly AlertNotifier _notifier;
     private readonly IConfiguration _config;
     private readonly DroneService _drones;
+    private readonly DronePositionTracker _tracker;
 
     public LaserService(AppDbContext db, AccessService access, LaserLiveStore store, AlertNotifier notifier, IConfiguration config,
-        DroneService drones)
+        DroneService drones, DronePositionTracker tracker)
     {
         _db = db;
         _access = access;
@@ -38,6 +40,7 @@ public class LaserService
         _notifier = notifier;
         _config = config;
         _drones = drones;
+        _tracker = tracker;
     }
 
     // ---- from the ESP32 ----
@@ -54,21 +57,52 @@ public class LaserService
         }
 
         var state = _store.Get(grid.Id);
+        var crossed = false;
         lock (state)
         {
-            state.LastSeenUtc = DateTime.UtcNow;
+            var now = DateTime.UtcNow;
+            state.LastSeenUtc = now;
+
+            var newCutX = state.CutX;
+            var newCutY = state.CutY;
             if (xBits != "-")
             {
-                state.CutX = CutBeams(xBits, grid.Columns);
+                newCutX = CutBeams(xBits, grid.Columns);
             }
             if (yBits != "-")
             {
-                state.CutY = CutBeams(yBits, grid.Rows);
+                newCutY = CutBeams(yBits, grid.Rows);
             }
+
+            // Which beams were JUST cut (clear at the previous message, cut now)? Each one is a crossing.
+            // The first message after the ESP32 appears only sets the starting state: no crossings.
+            var justCutX = new List<int>();
+            var justCutY = new List<int>();
+            if (xBits != "-")
+            {
+                if (state.HasBaselineX)
+                {
+                    justCutX = JustCut(newCutX, state.PreviousCutX, grid, true);
+                }
+                state.HasBaselineX = true;
+                state.PreviousCutX = new List<int>(newCutX);
+            }
+            if (yBits != "-")
+            {
+                if (state.HasBaselineY)
+                {
+                    justCutY = JustCut(newCutY, state.PreviousCutY, grid, false);
+                }
+                state.HasBaselineY = true;
+                state.PreviousCutY = new List<int>(newCutY);
+            }
+            crossed = _tracker.RegisterCrossings(state, grid.Columns, grid.Rows, justCutX, justCutY, now);
+            state.CutX = newCutX;
+            state.CutY = newCutY;
             state.Simulated = false;
         }
 
-        await PublishIfChangedAsync(grid, state);
+        await PublishIfChangedAsync(grid, state, crossed);
         return true;
     }
 
@@ -78,6 +112,15 @@ public class LaserService
         foreach (var gridId in _store.GridIds())
         {
             var state = _store.Get(gridId);
+            lock (state)
+            {
+                if (!IsOnline(state))
+                {
+                    state.HasBaselineX = false;      // when it comes back, its first message is only the starting state
+                    state.HasBaselineY = false;
+                }
+            }
+
             if (IsOnline(state) == state.LastSentOnline)
             {
                 continue;
@@ -86,7 +129,7 @@ public class LaserService
             var grid = await _db.LaserGrids.AsNoTracking().FirstOrDefaultAsync(g => g.Id == gridId);
             if (grid != null)
             {
-                await PublishIfChangedAsync(grid, state);
+                await PublishIfChangedAsync(grid, state, false);
             }
         }
     }
@@ -127,98 +170,47 @@ public class LaserService
         return responses;
     }
 
-    // POST /laser-grids/simulate (admin): pretend beams are cut, in drone coordinates. Goes through the same
-    // path as the real lasers, so the apps see it exactly like a real cut (with "simulated": true).
-    public async Task<LaserStateResponse> SimulateAsync(Guid adminId, Guid propertyId, Guid gridId, LaserSimulateRequest request)
-    {
-        if (!await _access.OwnsPropertyAsync(adminId, propertyId))
-        {
-            throw new ApiException(404, "Property not found");
-        }
-        var grid = await FindGridAsync(propertyId, gridId);
-
-        // drone coordinates -> hardware numbers (the same flip works both ways)
-        var hardwareX = new List<int>();
-        foreach (var x in request.CutX)
-        {
-            if (x < 0 || x >= grid.Columns)
-            {
-                throw new ApiException(400, "x must be from 0 to " + (grid.Columns - 1));
-            }
-            var index = ToDroneX(grid, x);
-            if (!hardwareX.Contains(index))
-            {
-                hardwareX.Add(index);
-            }
-        }
-
-        var hardwareY = new List<int>();
-        foreach (var y in request.CutY)
-        {
-            if (y < 0 || y >= grid.Rows)
-            {
-                throw new ApiException(400, "y must be from 0 to " + (grid.Rows - 1));
-            }
-            var index = ToDroneY(grid, y);
-            if (!hardwareY.Contains(index))
-            {
-                hardwareY.Add(index);
-            }
-        }
-        hardwareX.Sort();
-        hardwareY.Sort();
-
-        var state = _store.Get(grid.Id);
-        lock (state)
-        {
-            state.CutX = hardwareX;
-            state.CutY = hardwareY;
-            state.Simulated = true;
-        }
-
-        return await PublishIfChangedAsync(grid, state);
-    }
-
     // ---- sending the state ----
 
     // Sends the state to the apps (and saves a log line) only when something changed.
-    private async Task<LaserStateResponse> PublishIfChangedAsync(LaserGrid grid, LaserLiveStore.GridState state)
+    // crossed = at least one beam was JUST crossed by the drone.
+    private async Task<LaserStateResponse> PublishIfChangedAsync(LaserGrid grid, LaserLiveStore.GridState state, bool crossed)
     {
         LaserStateResponse response;
         bool cutsChanged;
+        bool droneChanged;
         bool onlineChanged;
         lock (state)
         {
             var cuts = string.Join(",", state.CutX) + "|" + string.Join(",", state.CutY);
+            var drone = state.DroneX + "," + state.DroneY;
             var online = IsOnline(state);
             cutsChanged = cuts != state.LastSentCuts;
+            droneChanged = drone != state.LastSentDrone;
             onlineChanged = online != state.LastSentOnline;
-            if (cutsChanged)
+            if (cutsChanged || droneChanged)
             {
                 state.ChangedAtUtc = DateTime.UtcNow;
             }
             state.LastSentCuts = cuts;
+            state.LastSentDrone = drone;
             state.LastSentOnline = online;
             response = CopyToResponse(grid, state);
         }
 
-        if (!cutsChanged && !onlineChanged)
+        if (!cutsChanged && !droneChanged && !onlineChanged)
         {
             return response;
         }
 
-        // The log: only a new cut, not "everything clear again".
-        if (cutsChanged && (response.CutX.Count > 0 || response.CutY.Count > 0))
+        // The log: every crossing of a beam by the drone (not "everything clear again").
+        if (crossed)
         {
             var cut = new LaserCut();
             cut.Id = Guid.NewGuid();
             cut.LaserGridId = grid.Id;
-            if (response.Points.Count > 0)
-            {
-                // with one person there is exactly one point
-                cut.X = response.Points[0].X;
-                cut.Y = response.Points[0].Y;
-            }
+            cut.X = response.DroneX;
+            cut.Y = response.DroneY;
             cut.CutX = string.Join(",", response.CutX);
             cut.CutY = string.Join(",", response.CutY);
             cut.Simulated = response.Simulated;
@@ -229,17 +221,11 @@ public class LaserService
 
         await _notifier.SendToPropertyAsync(grid.PropertyId, LiveEvent, response);
 
-        // The drones of this grid follow the person (or start their way home when the beams are clear).
-        if (cutsChanged)
+        // The drone knows where it is only by these crossings: tell the drone service, which moves the drone's marker
+        // (and notices when it has reached its target).
+        if (crossed)
         {
-            if (response.Points.Count > 0)
-            {
-                await _drones.FollowLaserAsync(grid, response.Points[0].X, response.Points[0].Y);
-            }
-            else
-            {
-                _drones.LaserCleared(grid);
-            }
+            await _drones.ApplyLaserPositionAsync(grid, response.DroneX, response.DroneY, state.LastBeam);
         }
         return response;
     }
@@ -255,6 +241,29 @@ public class LaserService
     }
 
     // ---- the position math ----
+
+    // The beams (drone numbers, ascending) that are cut now but were not cut at the previous message.
+    private List<int> JustCut(List<int> now, List<int> before, LaserGrid grid, bool isX)
+    {
+        var result = new List<int>();
+        foreach (var index in now)
+        {
+            if (before.Contains(index))
+            {
+                continue;
+            }
+            if (isX)
+            {
+                result.Add(ToDroneX(grid, index));
+            }
+            else
+            {
+                result.Add(ToDroneY(grid, index));
+            }
+        }
+        result.Sort();
+        return result;
+    }
 
     // "1011" -> the CUT beams [1]. '1' = the laser light reaches the receiver, '0' = cut.
     // Beams past the grid's size are ignored (an ESP32 with more pins than the grid has beams).
@@ -292,9 +301,8 @@ public class LaserService
         return index;
     }
 
-    // The beams cut the grid into equal cells (4 beams = 5 x 5 cells). Someone who cuts X beam x and Y beam y counts as
-    // standing in CELL (x, y): the cell whose far edges (seen from the drone's corner) are those two beams. The drone
-    // flies to that same cell. This is the distance in metres from the drone's corner to the middle of that cell.
+    // The beams cut the grid into equal cells (4 beams = 5 x 5 cells), counted from the drone's corner; cell 0 is the
+    // drone's home, before the first beam. This is the distance in metres from the drone's corner to the middle of a cell.
     private double Meters(int coordinate, double squareSize)
     {
         return Math.Round((coordinate + 0.5) * squareSize, 2);
@@ -329,18 +337,17 @@ public class LaserService
         response.CutX.Sort();
         response.CutY.Sort();
 
-        // Where someone stands: every crossing of a cut X beam with a cut Y beam.
-        foreach (var x in response.CutX)
+        // Where the drone is (counted from the crossings, see DronePositionTracker).
+        response.DroneX = state.DroneX;
+        response.DroneY = state.DroneY;
+        response.LastMove = state.LastMove;
+        if (state.DroneX != null)
         {
-            foreach (var y in response.CutY)
-            {
-                var point = new LaserPoint();
-                point.X = x;
-                point.Y = y;
-                point.XMeters = Meters(x, grid.SquareSizeMeters);
-                point.YMeters = Meters(y, grid.SquareSizeMeters);
-                response.Points.Add(point);
-            }
+            response.DroneXMeters = Meters(state.DroneX.Value, grid.SquareSizeMeters);
+        }
+        if (state.DroneY != null)
+        {
+            response.DroneYMeters = Meters(state.DroneY.Value, grid.SquareSizeMeters);
         }
         return response;
     }

@@ -406,7 +406,7 @@ namespace AeroSentry.Api.Migrations
 
                             t.HasCheckConstraint("CK_FlightLogs_Target", "[TargetX] >= 0 AND [TargetY] >= 0");
 
-                            t.HasCheckConstraint("CK_FlightLogs_Trigger", "[Trigger] IN ('Laser','Manual')");
+                            t.HasCheckConstraint("CK_FlightLogs_Trigger", "[Trigger] IN ('Laser','Manual','Alert')");
                         });
                 });
 

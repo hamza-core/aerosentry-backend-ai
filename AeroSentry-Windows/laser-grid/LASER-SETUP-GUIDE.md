@@ -1,7 +1,10 @@
 # AeroSentry laser grid: full setup guide (laser demo)
 
-When someone crosses the 4 × 4 laser grid, the web and iOS apps show where they stand, as (x,y) from the
-drone's starting corner, within a fraction of a second.
+**What the lasers are for.** The drone has no GPS. It flies THROUGH the laser grid, and every beam it crosses (cuts) is
+reported by the lasers. The backend counts those crossings to know which cell the drone is in, and the apps move the drone's
+marker, within a fraction of a second. (While you test without a real drone, your hand or an object cutting the beams stands
+in for it.) The cameras are a separate part: when a camera sees someone climb a wall section (A1, A2 ...), the backend sends
+the drone to the grid cells mapped to that section.
 
 ```
  8 lasers ──light──▶ 8 receivers ──wires──▶ ESP32 ──Wi-Fi (UDP 4210)──▶ laptop: backend ──▶ web app + iOS app
@@ -274,15 +277,16 @@ Automatic check of the web page: `node test_frontend_updates.mjs` (prints PASS/F
 
 **2. With the real lasers:**
 
-| Do | The app must show |
+| Do (hand = the drone) | The app must show |
 |---|---|
-| Block nothing | Clear, all beams green |
-| Block one top laser (X) | That column's beam red, "no row yet" |
-| Stand / put your hand where one X and one Y beam cross | A red dot in that cell (x,y): the cell whose far edges are those beams, and the drone flies into it |
-| Move to another crossing | The dot moves, and a new line appears under **Recent cuts** |
+| Block nothing | all beams green; the drone marker at home, cell (0,0) |
+| Cut the first X beam (X1) | the beam turns red; the drone marker moves one cell: cell (1,0), "x0 crossed forward" |
+| Cut X1 again | the drone is moving BACK: cell (0,0) |
+| Cut X1, then X2, then Y1 | cells (1,0), (2,0), (2,1): the marker steps one cell per beam |
 | Unplug the ESP32 | "Lasers offline" after about 3 s |
 
-If the dot is **mirrored** (it appears on the opposite side), the drone corner in part I is wrong: edit the grid.
+A drone must exist on the grid and be a **Real** drone (Drones page > Add drone > "Real drone"), or no marker follows the beams.
+If the drone marker is **mirrored** (it appears on the opposite side), the drone corner in part I is wrong: edit the grid.
 
 ---
 
@@ -295,7 +299,7 @@ If the dot is **mirrored** (it appears on the opposite side), the drone corner i
 - [ ] Lasers powered, all 8 dots on their receivers.
 - [ ] ESP32 powered. The page shows **Lasers online**.
 - [ ] Walk through the grid: the dot follows you.
-- [ ] Backup plan: if the hardware fails, the admin can **click a crossing** on the page (simulate) to show the same thing.
+- [ ] Backup plan: if the hardware fails, run `python3 ~/laser-grid/fake_esp32.py` on the Mac. It sends the same messages as the ESP32. (There is no simulate button in the apps any more: only real laser cuts, or this script, move the grid.)
 
 ---
 
@@ -323,7 +327,6 @@ All requests use the normal JWT; ids go in the query string.
 |---|---|---|---|
 | GET | `/api/v1/laser-grids/live?propertyId=&gridId=` | – | `LaserState` |
 | GET | `/api/v1/laser-grids/cuts?propertyId=&gridId=&take=30` | – | `[LaserCut]`, newest first |
-| POST | `/api/v1/laser-grids/simulate?propertyId=&gridId=` (Admin) | `{ "cutX": [1], "cutY": [2] }` | `LaserState` |
 | POST/PUT | `/api/v1/laser-grids/create` / `update` | optional `deviceId`, `originCorner` | grid |
 
 On `update`, a missing `deviceId` or `originCorner` keeps the current value; `"deviceId": ""` removes the ESP32.
@@ -336,14 +339,67 @@ On `update`, a missing `deviceId` or `originCorner` keeps the current value; `"d
   "columns": 4, "rows": 4, "squareSizeMeters": 0.15, "originCorner": "BottomLeft",
   "deviceId": "grid-1", "online": true, "lastSeenUtc": "2026-12-11T10:00:00Z",
   "cutX": [1], "cutY": [1],
-  "points": [ { "x": 1, "y": 1, "xMeters": 0.23, "yMeters": 0.23 } ],
+  "droneX": 1, "droneY": 0, "droneXMeters": 0.23, "droneYMeters": 0.1,
+  "lastMove": "x0 crossed forward: now in column 1",
   "simulated": false, "atUtc": "2026-12-11T10:00:00Z"
 }
 ```
 
-Coordinates count from `originCorner` = (0,0). `points` is empty when only one direction is cut.
-Cutting X beam x and Y beam y means the person is in cell (x,y) (its far edges, seen from the drone's corner, are those beams); the drone flies to the same cell.
-Metres = (cell + 0.5) × squareSizeMeters: the middle of the cell, from the drone's corner.
+Coordinates count from `originCorner` = (0,0), the drone's home cell, before the first beam. `droneX` / `droneY` are the CELL
+the drone is in, counted from the beams it crossed (null = none crossed yet on that axis, still cell 0). Crossing beam k moves it
+from cell k to k + 1; the same beam again moves it back to k. Metres = (cell + 0.5) × squareSizeMeters: the middle of the cell,
+from the drone's corner.
 
 The ESP32 message (UDP port 4210): `AEROLASER,<deviceId>,<X beams>,<Y beams>`, for example `AEROLASER,grid-1,1011,1101`
 (1 = light reaches the receiver, 0 = cut; X1 and Y1 first).
+
+
+## How the drone's position is counted (crossings)
+
+The backend remembers where the drone is. **Every time a beam goes from clear to cut, the drone crossed it:**
+
+| The drone is in | It crosses beam k | Now in |
+|---|---|---|
+| cell k or before (near side of the beam) | beam k | cell k + 1 (forward) |
+| cell k + 1 or beyond (far side of the beam) | beam k | cell k (back) |
+
+So **the same beam again means the drone is moving backward**. A beam it was not seen to reach is handled by the same rule:
+laser 2 cut first (laser 1 missed) -> it jumps to column 2; cutting laser 1 afterwards means it is beyond it, so it came back across it
+-> column 0. Two beams cut in the same message are counted in the order they were crossed (low to high going forward, high to low
+coming back).
+
+- X and Y are counted separately. Cell 0 is the drone's home, before the first beam. The drone starts at cell (0,0).
+- **Holding a beam cut** for seconds is ONE crossing. A flicker (the same beam cut again within 0.4 s,
+  `Laser:CrossingDebounceMs`) is the same crossing.
+- Beams that are already cut when the ESP32 first connects (or after it was off) are NOT crossings: its first message only sets
+  the starting state.
+- The web / app page shows "Last move", for example `x0 crossed back: now in column 0`.
+
+## Real drone and simulated drone
+
+- **Real drone** (Drones page > Add drone > tick "Real drone"): only the lasers move its marker. This is what a real drone (or
+  your hand, while testing) does: it cuts beams and the backend counts them.
+- **Simulated drone** (default): the server flies it by itself, counting the beams it crosses, for demos without hardware.
+- A grid can have both; alerts prefer the real one.
+
+## The camera -> drone part (no GPS)
+
+1. Cameras watch the wall. The wall is marked into sections (A1, A2 ...), and each section is **mapped to grid squares**
+   (Perimeter > wall > map cells: the section's laser route, in order).
+2. When a camera detects someone climbing section A1, the alert is created and **the drone is sent to the first square of A1's
+   route**, then to the next squares in order. (Alerts for authorized people do not send the drone.)
+3. The drone flies through the laser grid. Each beam it cuts moves its marker; when its cell equals the target it is "Arrived",
+   and the next square is sent.
+4. Squares are drawn as seen from above (row 0 at the top, column 0 at the left). They are flipped to the drone's own cells using
+   the grid's drone starting corner.
+5. You can also send a drone to a cell by clicking it on the Drones page, or call it back home.
+
+## 2 x 2 test (4 lasers: 2 across the top, 2 down the left)
+
+- In the app, edit the laser grid: **Columns = 2, Rows = 2**, Device ID `grid-1`, and the drone's starting corner.
+- Add a **Real drone** on that grid (Drones page).
+- Wire only X1, X2 (GPIO 32, 33) and Y1, Y2 (GPIO 27, 14). The firmware still sends 4 bits per direction, but the backend ignores
+  the beams past the grid's size, so the unwired pins X3, X4, Y3, Y4 do nothing.
+- 2 beams across make **3 x 3 cells** (0, 1, 2 in each direction).
+- Cut **X1** -> cell (1,0). Cut **X1 again** -> back to (0,0). Cut X1 then **X2** -> (2,0). Cut X2 again -> back to (1,0).
+- Cut **Y1** as well -> (1,1), and so on. The drone marker steps one cell per beam.

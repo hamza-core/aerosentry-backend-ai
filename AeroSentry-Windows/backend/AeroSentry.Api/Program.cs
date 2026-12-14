@@ -64,6 +64,7 @@ builder.Services.AddScoped<FaceSettings>();
 // "AddSingleton" = ONE object for the whole app, because it must remember things between requests.
 builder.Services.AddSingleton<DetectionSessions>();   // which ML session belongs to which wall
 builder.Services.AddSingleton<PreviewStore>();        // the latest live-preview picture of each wall
+builder.Services.AddSingleton<DronePositionTracker>(); // where the drone is, counted from the beams it crosses
 builder.Services.AddSingleton<LaserLiveStore>();      // which laser beams are cut right now
 builder.Services.AddHostedService<LaserListener>();   // listens for the laser ESP32 on UDP port Laser:UdpPort
 builder.Services.AddSingleton<DroneLiveStore>();      // where each drone is right now
