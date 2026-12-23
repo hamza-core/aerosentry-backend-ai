@@ -77,7 +77,7 @@ public class LaserGridService
 
         // A smaller grid must not leave a linked square or a camera position outside it.
         var squareOutside = await _db.WallCellSquares.AnyAsync(
-            s => s.LaserGridId == gridId && (s.Row >= request.Rows || s.Col >= request.Columns));
+            s => s.GridSquare.LaserGridId == gridId && (s.GridSquare.Row >= request.Rows || s.GridSquare.Col >= request.Columns));
         var cameraOutside = await _db.Walls.AnyAsync(
             w => w.LaserGridId == gridId && (w.CameraGridRow >= request.Rows || w.CameraGridCol >= request.Columns));
         if (squareOutside || cameraOutside)

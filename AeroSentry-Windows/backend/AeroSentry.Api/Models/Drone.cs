@@ -8,9 +8,6 @@ public class Drone
 {
     public Guid Id { get; set; }
 
-    public Guid PropertyId { get; set; }
-    public Property Property { get; set; } = null!;
-
     public string Name { get; set; } = string.Empty;
 
     // The laser grid it flies over.

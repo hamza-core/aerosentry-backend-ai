@@ -1,4 +1,3 @@
-using System.Text.Json;
 using AeroSentry.Api.Data;
 using AeroSentry.Api.DTOs;
 using AeroSentry.Api.Helpers;
@@ -211,7 +210,7 @@ public class DetectionService
         {
             throw new ApiException(404, "Property not found");
         }
-        if (!await _db.Walls.AnyAsync(w => w.Id == wallId && w.PropertyId == propertyId))
+        if (!await _db.Walls.AnyAsync(w => w.Id == wallId && w.Camera.PropertyId == propertyId))
         {
             throw new ApiException(404, "Wall not found");
         }
@@ -265,7 +264,7 @@ public class DetectionService
         {
             var job = new WorkerJobResponse();
             job.WallId = wall.Id;
-            job.PropertyId = wall.PropertyId;
+            job.PropertyId = wall.Camera.PropertyId;
             job.WallName = wall.Name;
             job.CameraId = wall.CameraId;
             job.CameraName = wall.Camera.Name;
@@ -283,7 +282,7 @@ public class DetectionService
     // One picture sent by the worker: any wall, but it must be switched on.
     public async Task<DetectionFrameResponse> WorkerFrameAsync(Guid wallId, byte[] jpeg, int frameIndex, double timestampSeconds)
     {
-        var wall = await _db.Walls.Include(w => w.Cells).FirstOrDefaultAsync(w => w.Id == wallId);
+        var wall = await _db.Walls.Include(w => w.Camera).Include(w => w.Points).Include(w => w.Cells).ThenInclude(c => c.Corners).FirstOrDefaultAsync(w => w.Id == wallId);
         if (wall == null)
         {
             throw new ApiException(404, "Wall not found");
@@ -590,7 +589,7 @@ public class DetectionService
         var recognition = new AlarmRecognition { AllCleared = false };
         if (target != null)
         {
-            recognition = await _recognitionService.RecognizeForAlarmAsync(wall.PropertyId, pictures, target.TrackId);
+            recognition = await _recognitionService.RecognizeForAlarmAsync(wall.Camera.PropertyId, pictures, target.TrackId);
         }
 
         // The alert is ALWAYS created. Recognition only names the person, and (policy SkipDrone) marks that no
@@ -598,7 +597,7 @@ public class DetectionService
         var skipDrone = SkipDroneForAuthorized && recognition.AllCleared && recognition.Person != null;
 
         // Saves the event AND its alert together, then pushes the alert to the apps.
-        var alert = await _alertService.CreateForDetectionAsync(detection, wall.PropertyId, recognition.Person, skipDrone);
+        var alert = await _alertService.CreateForDetectionAsync(detection, recognition.Person, skipDrone);
 
         response.EventId = detection.Id;
         response.CellLabel = detection.CellLabel;
@@ -627,13 +626,13 @@ public class DetectionService
             throw new ApiException(404, "Property not found");
         }
 
-        IQueryable<Wall> query = _db.Walls;
+        IQueryable<Wall> query = _db.Walls.Include(w => w.Camera).Include(w => w.Points);
         if (withCells)
         {
-            query = query.Include(w => w.Cells);
+            query = query.Include(w => w.Cells).ThenInclude(c => c.Corners);
         }
 
-        var wall = await query.FirstOrDefaultAsync(w => w.Id == wallId && w.PropertyId == propertyId);
+        var wall = await query.FirstOrDefaultAsync(w => w.Id == wallId && w.Camera.PropertyId == propertyId);
         if (wall == null)
         {
             throw new ApiException(404, "Wall not found");
@@ -644,8 +643,8 @@ public class DetectionService
 
     private async Task<DetectionSession> OpenSessionAsync(Wall wall, double threshold)
     {
-        var top = JsonSerializer.Deserialize<double[][]>(wall.TopPointsJson)!;
-        var bottom = JsonSerializer.Deserialize<double[][]>(wall.BottomPointsJson)!;
+        var top = wall.GetLine(true);
+        var bottom = wall.GetLine(false);
 
         var mlSessionId = await _mlClient.StartSessionAsync(top, bottom, wall.FrameWidth, wall.FrameHeight, threshold);
 

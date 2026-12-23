@@ -9,7 +9,7 @@ public class DetectionEvent
     public Wall Wall { get; set; } = null!;
 
     // The cell the intruder's foot point was in. Null when it was outside every cell.
-    // Stored as plain values (no foreign key): the event must survive when cells are edited or deleted.
+    // CellId links to the current cell. When the cell is deleted, the event keeps its recorded label.
     public Guid? CellId { get; set; }
     public string? CellLabel { get; set; }
 

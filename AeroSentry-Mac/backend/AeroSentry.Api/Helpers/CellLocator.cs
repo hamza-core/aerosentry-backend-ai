@@ -1,4 +1,3 @@
-using System.Text.Json;
 using AeroSentry.Api.Models;
 
 namespace AeroSentry.Api.Helpers;
@@ -84,7 +83,7 @@ public static class CellLocator
     // Stored order of the corners: top-left, bottom-left, top-right, bottom-right.
     private static double[][] ReadCorners(WallCell cell)
     {
-        return JsonSerializer.Deserialize<double[][]>(cell.CornersJson)!;
+        return cell.GetCorners();
     }
 
     // Cells tapped by hand rarely meet exactly. This much outside a section (2% of the picture's width) still counts.

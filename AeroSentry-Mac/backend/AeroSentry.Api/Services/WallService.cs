@@ -34,7 +34,7 @@ public class WallService
         await CheckCanSeeAsync(userId, role, propertyId);
 
         var walls = await WallsWithEverything()
-            .Where(w => w.PropertyId == propertyId)
+            .Where(w => w.Camera.PropertyId == propertyId)
             .OrderBy(w => w.Name)
             .ToListAsync();
 
@@ -61,67 +61,33 @@ public class WallService
         await CheckRequestAsync(propertyId, request);
 
         var name = request.Name.Trim();
-        if (await _db.Walls.AnyAsync(w => w.PropertyId == propertyId && w.Name == name))
+        if (await _db.Walls.AnyAsync(w => w.Camera.PropertyId == propertyId && w.Name == name))
         {
             throw new ApiException(409, "A wall with this name already exists in this property");
         }
 
-        var wall = new Wall { Id = Guid.NewGuid(), PropertyId = propertyId };
-        CopyValues(wall, request);
-
-        _db.Walls.Add(wall);
-        await _db.SaveChangesAsync();
-
-        // The answer shows the camera's name, so load the camera.
-        await _db.Entry(wall).Reference(w => w.Camera).LoadAsync();
-        return CopyToResponse(wall);
+        var wallId = Guid.NewGuid();
+        await SaveWallAsync(wallId, propertyId, request, create: true);
+        return CopyToResponse(await FindWallAsync(propertyId, wallId));
     }
 
     public async Task<WallResponse> UpdateAsync(Guid adminId, Guid propertyId, Guid wallId, WallRequest request)
     {
         await CheckOwnsAsync(adminId, propertyId);
 
-        var wall = await _db.Walls
-            .Include(w => w.Cells).ThenInclude(c => c.Squares)
-            .FirstOrDefaultAsync(w => w.Id == wallId && w.PropertyId == propertyId);
-        if (wall == null)
-        {
-            throw new ApiException(404, "Wall not found");
-        }
-
+        var wall = await FindWallAsync(propertyId, wallId);
         await CheckRequestAsync(propertyId, request);
 
-        var name = request.Name.Trim();
-        if (await _db.Walls.AnyAsync(w => w.PropertyId == propertyId && w.Name == name && w.Id != wallId))
-        {
-            throw new ApiException(409, "A wall with this name already exists in this property");
-        }
-
-        // Routes are squares of one specific grid. If the wall moves to another grid (or none),
-        // the old routes mean nothing any more, so they are cleared.
-        if (wall.LaserGridId != request.LaserGridId)
-        {
-            foreach (var cell in wall.Cells)
-            {
-                _db.WallCellSquares.RemoveRange(cell.Squares);
-            }
-        }
-
-        var annotationChanged = AnnotationChanged(wall, request.FrameWidth, request.FrameHeight,
+        var changed = AnnotationChanged(wall, request.FrameWidth, request.FrameHeight,
             request.WallTopPoints, request.WallBottomPoints);
 
-        CopyValues(wall, request);
-        await _db.SaveChangesAsync();
-
-        // The ML service holds the annotation of a running session. A new annotation needs a new session.
-        if (annotationChanged)
+        await SaveWallAsync(wallId, propertyId, request, create: false);
+        if (changed)
         {
-            await _detectionService.ResetSessionAsync(wall.Id);
+            await _detectionService.ResetSessionAsync(wallId);
         }
 
-        await _db.Entry(wall).Reference(w => w.Camera).LoadAsync();
-        await _db.Entry(wall).Reference(w => w.LaserGrid).LoadAsync();
-        return CopyToResponse(wall);
+        return CopyToResponse(await FindWallAsync(propertyId, wallId));
     }
 
     public async Task<WallResponse> SaveAnnotationAsync(
@@ -134,28 +100,32 @@ public class WallService
         var changed = AnnotationChanged(wall, request.FrameWidth, request.FrameHeight,
             request.WallTopPoints, request.WallBottomPoints);
 
-        wall.FrameWidth = request.FrameWidth;
-        wall.FrameHeight = request.FrameHeight;
-        wall.TopPointsJson = JsonSerializer.Serialize(request.WallTopPoints);
-        wall.BottomPointsJson = JsonSerializer.Serialize(request.WallBottomPoints);
-        await _db.SaveChangesAsync();
+        var points = JsonSerializer.Serialize(new[] { request.WallTopPoints, request.WallBottomPoints });
+        await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"EXEC dbo.SaveWallAnnotation {wallId}, {propertyId}, {request.FrameWidth}, {request.FrameHeight}, {points}");
 
         if (changed)
         {
-            await _detectionService.ResetSessionAsync(wall.Id);
+            await _detectionService.ResetSessionAsync(wallId);
         }
 
-        return CopyToResponse(wall);
+        return CopyToResponse(await FindWallAsync(propertyId, wallId));
     }
 
     public async Task DeleteAsync(Guid adminId, Guid propertyId, Guid wallId)
     {
         await CheckOwnsAsync(adminId, propertyId);
 
-        var wall = await _db.Walls.FirstOrDefaultAsync(w => w.Id == wallId && w.PropertyId == propertyId);
+        var wall = await _db.Walls.FirstOrDefaultAsync(w => w.Id == wallId && w.Camera.PropertyId == propertyId);
         if (wall == null)
         {
             throw new ApiException(404, "Wall not found");
+        }
+
+        // The incident history must stay: a wall that has raised alerts can not be deleted.
+        if (await _db.Alerts.AnyAsync(a => a.DetectionEvent.WallId == wallId))
+        {
+            throw new ApiException(409, "This wall has alerts, so it can not be deleted. Stop its detection instead");
         }
 
         _db.Walls.Remove(wall);
@@ -183,15 +153,17 @@ public class WallService
     // A wall together with its camera, laser grid, cells and the cells' routes.
     private IQueryable<Wall> WallsWithEverything()
     {
-        return _db.Walls
+        return _db.Walls.AsNoTracking().AsSplitQuery()
+            .Include(w => w.Points)
             .Include(w => w.Camera)
             .Include(w => w.LaserGrid)
-            .Include(w => w.Cells).ThenInclude(c => c.Squares);
+            .Include(w => w.Cells).ThenInclude(c => c.Corners)
+            .Include(w => w.Cells).ThenInclude(c => c.Squares).ThenInclude(s => s.GridSquare);
     }
 
     private async Task<Wall> FindWallAsync(Guid propertyId, Guid wallId)
     {
-        var wall = await WallsWithEverything().FirstOrDefaultAsync(w => w.Id == wallId && w.PropertyId == propertyId);
+        var wall = await WallsWithEverything().FirstOrDefaultAsync(w => w.Id == wallId && w.Camera.PropertyId == propertyId);
         if (wall == null)
         {
             throw new ApiException(404, "Wall not found");
@@ -281,26 +253,18 @@ public class WallService
         return true;
     }
 
-    // Did the annotation (picture size or either line) really change? Same serializer on both sides.
-    private bool AnnotationChanged(Wall wall, int frameWidth, int frameHeight, double[][] top, double[][] bottom)
+    private static bool AnnotationChanged(Wall wall, int frameWidth, int frameHeight, double[][] top, double[][] bottom)
     {
-        return wall.FrameWidth != frameWidth
-            || wall.FrameHeight != frameHeight
-            || wall.TopPointsJson != JsonSerializer.Serialize(top)
-            || wall.BottomPointsJson != JsonSerializer.Serialize(bottom);
+        return wall.FrameWidth != frameWidth || wall.FrameHeight != frameHeight
+            || JsonSerializer.Serialize(wall.GetLine(true)) != JsonSerializer.Serialize(top)
+            || JsonSerializer.Serialize(wall.GetLine(false)) != JsonSerializer.Serialize(bottom);
     }
 
-    private void CopyValues(Wall wall, WallRequest request)
+    private Task SaveWallAsync(Guid wallId, Guid propertyId, WallRequest request, bool create)
     {
-        wall.Name = request.Name.Trim();
-        wall.CameraId = request.CameraId;
-        wall.FrameWidth = request.FrameWidth;
-        wall.FrameHeight = request.FrameHeight;
-        wall.TopPointsJson = JsonSerializer.Serialize(request.WallTopPoints);
-        wall.BottomPointsJson = JsonSerializer.Serialize(request.WallBottomPoints);
-        wall.LaserGridId = request.LaserGridId;
-        wall.CameraGridRow = request.CameraGridRow;
-        wall.CameraGridCol = request.CameraGridCol;
+        var points = JsonSerializer.Serialize(new[] { request.WallTopPoints, request.WallBottomPoints });
+        return _db.Database.ExecuteSqlInterpolatedAsync(
+            $"EXEC dbo.SaveWall {wallId}, {propertyId}, {create}, {request.Name.Trim()}, {request.CameraId}, {request.FrameWidth}, {request.FrameHeight}, {request.LaserGridId}, {request.CameraGridRow}, {request.CameraGridCol}, {points}");
     }
 
     private WallResponse CopyToResponse(Wall wall)
@@ -319,14 +283,14 @@ public class WallService
 
         WallResponse response = new WallResponse();
         response.Id = wall.Id;
-        response.PropertyId = wall.PropertyId;
+        response.PropertyId = wall.Camera.PropertyId;
         response.Name = wall.Name;
         response.CameraId = wall.CameraId;
         response.CameraName = wall.Camera.Name;
         response.FrameWidth = wall.FrameWidth;
         response.FrameHeight = wall.FrameHeight;
-        response.WallTopPoints = JsonSerializer.Deserialize<double[][]>(wall.TopPointsJson)!;
-        response.WallBottomPoints = JsonSerializer.Deserialize<double[][]>(wall.BottomPointsJson)!;
+        response.WallTopPoints = wall.GetLine(true);
+        response.WallBottomPoints = wall.GetLine(false);
         response.LaserGridId = wall.LaserGridId;
         response.CameraGridRow = wall.CameraGridRow;
         response.CameraGridCol = wall.CameraGridCol;

@@ -1,3 +1,4 @@
+using Microsoft.Data.SqlClient;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
@@ -18,6 +19,17 @@ public class ApiExceptionFilter : IExceptionFilter
     public void OnException(ExceptionContext context)
     {
         var error = context.Exception as ApiException;
+        var sql = context.Exception as SqlException ?? context.Exception.InnerException as SqlException;
+        if (error == null && sql != null)
+        {
+            error = sql.Number switch
+            {
+                51100 => new ApiException(400, sql.Message),
+                51104 => new ApiException(404, sql.Message),
+                51109 => new ApiException(409, sql.Message),
+                _ => null
+            };
+        }
         if (error == null)
         {
             return;

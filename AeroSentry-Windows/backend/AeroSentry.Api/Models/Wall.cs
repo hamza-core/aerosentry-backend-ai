@@ -6,9 +6,6 @@ public class Wall
 {
     public Guid Id { get; set; }
 
-    public Guid PropertyId { get; set; }
-    public Property Property { get; set; } = null!;
-
     public string Name { get; set; } = string.Empty;
 
     public Guid CameraId { get; set; }
@@ -17,9 +14,10 @@ public class Wall
     // ---- wall annotation (normalised 0-1 coordinates, same shape the ML service expects) ----
     public int FrameWidth { get; set; }
     public int FrameHeight { get; set; }
-    // JSON text, e.g. [[0.80,0.44],[0.38,0.83]] : 2 to 100 points per line.
-    public string TopPointsJson { get; set; } = "[]";
-    public string BottomPointsJson { get; set; } = "[]";
+    public List<WallPoint> Points { get; set; } = new();
+
+    public double[][] GetLine(bool isTop) => Points.Where(p => p.IsTop == isTop)
+        .OrderBy(p => p.Position).Select(p => new[] { p.X, p.Y }).ToArray();
 
     // ---- laser grid mapping (optional until the admin reaches that step) ----
     public Guid? LaserGridId { get; set; }

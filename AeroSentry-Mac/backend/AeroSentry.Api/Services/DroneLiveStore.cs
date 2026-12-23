@@ -34,6 +34,7 @@ public class DroneLiveStore
         public int? TargetX { get; set; }
         public int? TargetY { get; set; }
         public Guid? FlightId { get; set; }
+        public SemaphoreSlim DispatchGate { get; } = new(1, 1);
 
         // When it last got a target (hovering ends some seconds after this), and whether a person called it back.
         public DateTime LastTargetAtUtc { get; set; } = DateTime.UtcNow;

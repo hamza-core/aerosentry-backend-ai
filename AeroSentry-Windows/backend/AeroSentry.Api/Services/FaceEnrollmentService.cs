@@ -1,3 +1,5 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
 using AeroSentry.Api.Data;
 using AeroSentry.Api.DTOs;
 using AeroSentry.Api.Helpers;
@@ -380,8 +382,28 @@ public class FaceEnrollmentService
             Photos = photos
         };
 
-        _db.AuthorizedPeople.Add(person);
-        await _db.SaveChangesAsync();
+        person.Id = Guid.NewGuid();
+        using var samples = new DataTable();
+        samples.Columns.Add("Id", typeof(Guid));
+        samples.Columns.Add("Angle", typeof(string));
+        samples.Columns.Add("ContentType", typeof(string));
+        samples.Columns.Add("Image", typeof(byte[]));
+        samples.Columns.Add("Embedding", typeof(byte[]));
+        samples.Columns.Add("FaceWidth", typeof(int));
+        foreach (var photo in photos)
+        {
+            photo.Id = Guid.NewGuid();
+            photo.PersonId = person.Id;
+            samples.Rows.Add(photo.Id, photo.Angle, photo.ContentType, photo.Image, photo.Embedding, photo.FaceWidth);
+        }
+
+        var sampleParameter = new SqlParameter("@samples", SqlDbType.Structured)
+        {
+            TypeName = "dbo.EnrollmentSamples",
+            Value = samples
+        };
+        await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"EXEC dbo.EnrollPerson {person.Id}, {propertyId}, {person.Name}, {category}, {person.Phone}, {validUntil?.ToDateTime(TimeOnly.MinValue)}, {note}, {person.EnrolledAtUtc}, {person.MeanEmbedding}, {sampleParameter}");
         return person;
     }
 

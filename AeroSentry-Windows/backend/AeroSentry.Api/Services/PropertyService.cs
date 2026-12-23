@@ -91,8 +91,13 @@ public class PropertyService
     {
         var property = await FindOwnedAsync(adminId, propertyId);
 
-        _db.Properties.Remove(property);   // its guard assignments go with it (cascade)
-        await _db.SaveChangesAsync();
+        // The incident history must stay: a property that has raised alerts can not be deleted.
+        if (await _db.Alerts.AnyAsync(a => a.DetectionEvent.Wall.Camera.PropertyId == propertyId))
+        {
+            throw new ApiException(409, "This property has alerts, so it can not be deleted");
+        }
+
+        await _db.Database.ExecuteSqlInterpolatedAsync($"EXEC dbo.DeleteOwnedProperty {property.Id}, {adminId}");
     }
 
     // ---- which guards work at a property (admin only) ----

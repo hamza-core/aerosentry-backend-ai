@@ -80,7 +80,7 @@ public class PersonService
     {
         var person = await FindPersonAsync(adminId, propertyId, personId);
 
-        // Old alerts keep the person's name as text, but must not point at a person who is gone.
+        // Clear the enrollment reference. Each alert retains its recognition score.
         var oldAlerts = await _db.Alerts.Where(a => a.RecognizedPersonId == personId).ToListAsync();
         foreach (var alert in oldAlerts)
         {

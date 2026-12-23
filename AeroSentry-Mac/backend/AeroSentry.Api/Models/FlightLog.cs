@@ -8,8 +8,9 @@ public class FlightLog
     public Guid DroneId { get; set; }
     public Drone Drone { get; set; } = null!;
 
-    // Why it flew: "Laser" (the lasers saw a person and the drone was sent by itself) or "Manual" (a person sent it).
+    // Why it flew: "Alert" (a camera alert at a wall section), "Manual" (a person sent it) or "Laser" (old rows).
     public string Trigger { get; set; } = string.Empty;
+    public List<FlightAlert> Alerts { get; set; } = new();
 
     // The first target square (drone coordinates), and how many times it followed the person to a new square.
     public int TargetX { get; set; }
@@ -20,10 +21,8 @@ public class FlightLog
     public DateTime? ArrivedAtUtc { get; set; }
     public DateTime? EndedAtUtc { get; set; }
 
-    // How it ended: "Completed" (came home by itself) or "Recalled" (a person called it back). Empty while flying.
+    // How it ended: "Completed", "Recalled", or "Interrupted" when a later dispatch supersedes a lost live session.
     public string? Result { get; set; }
-
-    public bool Simulated { get; set; }
 }
 
 public static class DroneTriggers

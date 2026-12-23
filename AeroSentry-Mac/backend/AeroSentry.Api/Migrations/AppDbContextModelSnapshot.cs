@@ -31,13 +31,6 @@ namespace AeroSentry.Api.Migrations
                     b.Property<bool>("AutoResponseSkipped")
                         .HasColumnType("bit");
 
-                    b.Property<Guid?>("CellId")
-                        .HasColumnType("uniqueidentifier");
-
-                    b.Property<string>("CellLabel")
-                        .HasMaxLength(50)
-                        .HasColumnType("nvarchar(50)");
-
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("datetime2");
 
@@ -50,37 +43,15 @@ namespace AeroSentry.Api.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Number"));
 
-                    b.Property<double>("Probability")
-                        .HasColumnType("float");
-
-                    b.Property<Guid>("PropertyId")
-                        .HasColumnType("uniqueidentifier");
-
                     b.Property<double?>("RecognitionScore")
                         .HasColumnType("float");
-
-                    b.Property<string>("RecognizedPersonCategory")
-                        .HasMaxLength(20)
-                        .HasColumnType("nvarchar(20)");
 
                     b.Property<Guid?>("RecognizedPersonId")
                         .HasColumnType("uniqueidentifier");
 
-                    b.Property<string>("RecognizedPersonName")
-                        .HasMaxLength(100)
-                        .HasColumnType("nvarchar(100)");
-
-                    b.Property<string>("Status")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("nvarchar(20)");
-
-                    b.Property<Guid>("WallId")
-                        .HasColumnType("uniqueidentifier");
-
                     b.HasKey("Id");
 
-                    b.HasIndex("CellId");
+                    b.HasIndex("CreatedAtUtc");
 
                     b.HasIndex("DetectionEventId")
                         .IsUnique();
@@ -90,18 +61,14 @@ namespace AeroSentry.Api.Migrations
 
                     b.HasIndex("RecognizedPersonId");
 
-                    b.HasIndex("WallId");
-
-                    b.HasIndex("PropertyId", "CreatedAtUtc");
-
                     b.ToTable("Alerts", t =>
                         {
-                            t.HasCheckConstraint("CK_Alerts_Probability", "[Probability] >= 0 AND [Probability] <= 1");
+                            t.HasCheckConstraint("CK_Alerts_RecognitionFields", "[RecognitionScore] IS NOT NULL OR ([RecognizedPersonId] IS NULL AND [AutoResponseSkipped] = 0)");
 
                             t.HasCheckConstraint("CK_Alerts_RecognitionScore", "[RecognitionScore] IS NULL OR ([RecognitionScore] >= 0 AND [RecognitionScore] <= 1)");
-
-                            t.HasCheckConstraint("CK_Alerts_Status", "[Status] IN ('New','Acknowledged','FalseAlarm','Closed','Escalated','ConfirmedAuthorized')");
                         });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.AlertAction", b =>
@@ -121,44 +88,72 @@ namespace AeroSentry.Api.Migrations
                     b.Property<DateTime>("AtUtc")
                         .HasColumnType("datetime2");
 
-                    b.Property<string>("ByName")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("nvarchar(100)");
-
-                    b.Property<string>("ByRole")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("nvarchar(20)");
-
                     b.Property<Guid>("ByUserId")
                         .HasColumnType("uniqueidentifier");
-
-                    b.Property<string>("FromStatus")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("nvarchar(20)");
 
                     b.Property<string>("Note")
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
+
+                    b.Property<int>("Sequence")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Action");
+
+                    b.HasIndex("ByUserId");
+
+                    b.HasIndex("AlertId", "AtUtc");
+
+                    b.HasIndex("AlertId", "Sequence")
+                        .IsUnique();
+
+                    b.ToTable("AlertActions", t =>
+                        {
+                            t.HasCheckConstraint("CK_AlertActions_Sequence", "[Sequence] >= 1");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
+            modelBuilder.Entity("AeroSentry.Api.Models.AlertActionType", b =>
+                {
+                    b.Property<string>("Code")
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<bool>("AdminOnly")
+                        .HasColumnType("bit");
 
                     b.Property<string>("ToStatus")
                         .IsRequired()
                         .HasMaxLength(20)
                         .HasColumnType("nvarchar(20)");
 
-                    b.HasKey("Id");
+                    b.HasKey("Code");
 
-                    b.HasIndex("ByUserId");
-
-                    b.HasIndex("AlertId", "AtUtc");
-
-                    b.ToTable("AlertActions", t =>
+                    b.ToTable("AlertActionTypes", null, t =>
                         {
-                            t.HasCheckConstraint("CK_AlertActions_FromStatus", "[FromStatus] IN ('New','Acknowledged','FalseAlarm','Closed','Escalated','ConfirmedAuthorized')");
+                            t.HasCheckConstraint("CK_AlertActionTypes_Status", "[ToStatus] IN ('New','Acknowledged','FalseAlarm','Closed','Escalated','ConfirmedAuthorized')");
+                        });
+                });
 
-                            t.HasCheckConstraint("CK_AlertActions_ToStatus", "[ToStatus] IN ('New','Acknowledged','FalseAlarm','Closed','Escalated','ConfirmedAuthorized')");
+            modelBuilder.Entity("AeroSentry.Api.Models.AlertTransition", b =>
+                {
+                    b.Property<string>("Action")
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<string>("FromStatus")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.HasKey("Action", "FromStatus");
+
+                    b.ToTable("AlertTransitions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_AlertTransitions_Status", "[FromStatus] IN ('New','Acknowledged','FalseAlarm','Closed','Escalated','ConfirmedAuthorized')");
                         });
                 });
 
@@ -209,7 +204,11 @@ namespace AeroSentry.Api.Migrations
                     b.ToTable("AuthorizedPeople", t =>
                         {
                             t.HasCheckConstraint("CK_AuthorizedPeople_Category", "[Category] IN ('Resident','Visitor','Guard','Other')");
+
+                            t.HasCheckConstraint("CK_AuthorizedPeople_Embedding", "DATALENGTH([MeanEmbedding]) = 2048");
                         });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.Camera", b =>
@@ -269,6 +268,8 @@ namespace AeroSentry.Api.Migrations
 
                             t.HasCheckConstraint("CK_Cameras_SourceType", "[SourceType] IN ('MobileApp','Onvif','Rtsp')");
                         });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.DetectionEvent", b =>
@@ -312,12 +313,14 @@ namespace AeroSentry.Api.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("CellId");
+                    b.HasIndex("CellId", "WallId");
 
                     b.HasIndex("WallId", "DetectedAtUtc");
 
                     b.ToTable("DetectionEvents", t =>
                         {
+                            t.HasCheckConstraint("CK_DetectionEvents_Frame", "[FrameNumber] >= 0 AND [TimestampSeconds] >= 0");
+
                             t.HasCheckConstraint("CK_DetectionEvents_Probability", "[Probability] >= 0 AND [Probability] <= 1");
 
                             t.HasCheckConstraint("CK_DetectionEvents_Threshold", "[Threshold] >= 0 AND [Threshold] <= 1");
@@ -344,17 +347,30 @@ namespace AeroSentry.Api.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
 
-                    b.Property<Guid>("PropertyId")
-                        .HasColumnType("uniqueidentifier");
-
                     b.HasKey("Id");
 
                     b.HasIndex("LaserGridId");
 
-                    b.HasIndex("PropertyId", "Name")
-                        .IsUnique();
-
                     b.ToTable("Drones");
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
+            modelBuilder.Entity("AeroSentry.Api.Models.FlightAlert", b =>
+                {
+                    b.Property<Guid>("FlightLogId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("AlertId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("FlightLogId", "AlertId");
+
+                    b.HasIndex("AlertId");
+
+                    b.ToTable("FlightAlerts", (string)null);
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.FlightLog", b =>
@@ -379,9 +395,6 @@ namespace AeroSentry.Api.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("nvarchar(20)");
 
-                    b.Property<bool>("Simulated")
-                        .HasColumnType("bit");
-
                     b.Property<DateTime>("StartedAtUtc")
                         .HasColumnType("datetime2");
 
@@ -398,16 +411,52 @@ namespace AeroSentry.Api.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("DroneId")
+                        .IsUnique()
+                        .HasFilter("[EndedAtUtc] IS NULL");
+
                     b.HasIndex("DroneId", "StartedAtUtc");
 
                     b.ToTable("FlightLogs", t =>
                         {
-                            t.HasCheckConstraint("CK_FlightLogs_Result", "[Result] IS NULL OR [Result] IN ('Completed','Recalled')");
+                            t.HasCheckConstraint("CK_FlightLogs_Lifecycle", "[FollowedMoves] >= 0 AND ([ArrivedAtUtc] IS NULL OR [ArrivedAtUtc] >= [StartedAtUtc]) AND (([EndedAtUtc] IS NULL AND [Result] IS NULL) OR ([EndedAtUtc] IS NOT NULL AND [Result] IS NOT NULL AND [EndedAtUtc] >= [StartedAtUtc] AND ([ArrivedAtUtc] IS NULL OR [EndedAtUtc] >= [ArrivedAtUtc])))");
+
+                            t.HasCheckConstraint("CK_FlightLogs_Result", "[Result] IS NULL OR [Result] IN ('Completed','Recalled','Interrupted')");
 
                             t.HasCheckConstraint("CK_FlightLogs_Target", "[TargetX] >= 0 AND [TargetY] >= 0");
 
                             t.HasCheckConstraint("CK_FlightLogs_Trigger", "[Trigger] IN ('Laser','Manual','Alert')");
                         });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
+            modelBuilder.Entity("AeroSentry.Api.Models.GridSquare", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Col")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("LaserGridId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Row")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("LaserGridId", "Row", "Col")
+                        .IsUnique();
+
+                    b.ToTable("GridSquares", t =>
+                        {
+                            t.HasCheckConstraint("CK_GridSquares_Position", "[Row] >= 0 AND [Col] >= 0");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.LaserCut", b =>
@@ -418,16 +467,6 @@ namespace AeroSentry.Api.Migrations
 
                     b.Property<DateTime>("AtUtc")
                         .HasColumnType("datetime2");
-
-                    b.Property<string>("CutX")
-                        .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("nvarchar(200)");
-
-                    b.Property<string>("CutY")
-                        .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("nvarchar(200)");
 
                     b.Property<Guid>("LaserGridId")
                         .HasColumnType("uniqueidentifier");
@@ -451,6 +490,29 @@ namespace AeroSentry.Api.Migrations
 
                             t.HasCheckConstraint("CK_LaserCuts_Y", "[Y] IS NULL OR [Y] >= 0");
                         });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
+            modelBuilder.Entity("AeroSentry.Api.Models.LaserCutBeam", b =>
+                {
+                    b.Property<Guid>("LaserCutId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("IsX")
+                        .HasColumnType("bit");
+
+                    b.Property<int>("BeamIndex")
+                        .HasColumnType("int");
+
+                    b.HasKey("LaserCutId", "IsX", "BeamIndex");
+
+                    b.ToTable("LaserCutBeams", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_LaserCutBeams_Index", "[BeamIndex] >= 0");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.LaserGrid", b =>
@@ -509,6 +571,8 @@ namespace AeroSentry.Api.Migrations
 
                             t.HasCheckConstraint("CK_LaserGrids_SquareSize", "[SquareSizeMeters] > 0");
                         });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.PersonPhoto", b =>
@@ -546,7 +610,10 @@ namespace AeroSentry.Api.Migrations
                     b.HasIndex("PersonId", "Angle")
                         .IsUnique();
 
-                    b.ToTable("PersonPhotos");
+                    b.ToTable("PersonPhotos", t =>
+                        {
+                            t.HasCheckConstraint("CK_PersonPhotos_Sample", "[FaceWidth] > 0 AND DATALENGTH([Image]) > 0 AND DATALENGTH([Embedding]) = 2048 AND ([Angle] IN ('Front','Left','Right','Up','Down') OR ([Angle] LIKE 'Frame[0-9][0-9]' AND LEN([Angle]) = 7 AND RIGHT([Angle], 2) <> '00'))");
+                        });
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.Property", b =>
@@ -593,6 +660,8 @@ namespace AeroSentry.Api.Migrations
 
                             t.HasCheckConstraint("CK_Properties_Longitude", "[Longitude] IS NULL OR ([Longitude] >= -180 AND [Longitude] <= 180)");
                         });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.PropertyGuard", b =>
@@ -611,6 +680,8 @@ namespace AeroSentry.Api.Migrations
                     b.HasIndex("GuardId");
 
                     b.ToTable("PropertyGuards");
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.User", b =>
@@ -662,8 +733,10 @@ namespace AeroSentry.Api.Migrations
 
                     b.ToTable("Users", t =>
                         {
-                            t.HasCheckConstraint("CK_Users_Role", "[Role] IN ('Admin','Guard')");
+                            t.HasCheckConstraint("CK_Users_Role", "([Role] = 'Admin' AND [OwnerAdminId] IS NULL) OR ([Role] = 'Guard' AND [OwnerAdminId] IS NOT NULL AND [OwnerAdminId] <> [Id])");
                         });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.Wall", b =>
@@ -671,10 +744,6 @@ namespace AeroSentry.Api.Migrations
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
-
-                    b.Property<string>("BottomPointsJson")
-                        .IsRequired()
-                        .HasColumnType("nvarchar(max)");
 
                     b.Property<int?>("CameraGridCol")
                         .HasColumnType("int");
@@ -708,28 +777,22 @@ namespace AeroSentry.Api.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
-                    b.Property<Guid>("PropertyId")
-                        .HasColumnType("uniqueidentifier");
-
-                    b.Property<string>("TopPointsJson")
-                        .IsRequired()
-                        .HasColumnType("nvarchar(max)");
-
                     b.HasKey("Id");
 
                     b.HasIndex("CameraId");
 
                     b.HasIndex("LaserGridId");
 
-                    b.HasIndex("PropertyId", "Name")
-                        .IsUnique();
-
                     b.ToTable("Walls", t =>
                         {
+                            t.HasCheckConstraint("CK_Walls_CameraGridPosition", "([CameraGridRow] IS NULL AND [CameraGridCol] IS NULL) OR ([LaserGridId] IS NOT NULL AND [CameraGridRow] IS NOT NULL AND [CameraGridCol] IS NOT NULL AND [CameraGridRow] >= 0 AND [CameraGridCol] >= 0)");
+
                             t.HasCheckConstraint("CK_Walls_DetectionThreshold", "[DetectionThreshold] IS NULL OR ([DetectionThreshold] >= 0 AND [DetectionThreshold] <= 1)");
 
                             t.HasCheckConstraint("CK_Walls_FrameSize", "[FrameWidth] > 0 AND [FrameHeight] > 0");
                         });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.WallCell", b =>
@@ -737,10 +800,6 @@ namespace AeroSentry.Api.Migrations
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
-
-                    b.Property<string>("CornersJson")
-                        .IsRequired()
-                        .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("Label")
                         .IsRequired()
@@ -761,96 +820,142 @@ namespace AeroSentry.Api.Migrations
                     b.HasIndex("WallId", "Label")
                         .IsUnique();
 
+                    b.HasIndex("WallId", "Position")
+                        .IsUnique();
+
                     b.ToTable("WallCells", t =>
                         {
                             t.HasCheckConstraint("CK_WallCells_Length", "[LengthMeters] > 0");
+
+                            t.HasCheckConstraint("CK_WallCells_Position", "[Position] >= 0");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
+            modelBuilder.Entity("AeroSentry.Api.Models.WallCellCorner", b =>
+                {
+                    b.Property<Guid>("WallCellId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("int");
+
+                    b.Property<double>("X")
+                        .HasColumnType("float");
+
+                    b.Property<double>("Y")
+                        .HasColumnType("float");
+
+                    b.HasKey("WallCellId", "Position");
+
+                    b.ToTable("WallCellCorners", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_WallCellCorners_Point", "[Position] BETWEEN 0 AND 3 AND [X] BETWEEN 0 AND 1 AND [Y] BETWEEN 0 AND 1");
                         });
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.WallCellSquare", b =>
                 {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uniqueidentifier");
-
-                    b.Property<int>("Col")
-                        .HasColumnType("int");
-
-                    b.Property<Guid>("LaserGridId")
+                    b.Property<Guid>("WallCellId")
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<int>("Order")
                         .HasColumnType("int");
 
-                    b.Property<int>("Row")
-                        .HasColumnType("int");
-
-                    b.Property<Guid>("WallCellId")
+                    b.Property<Guid>("GridSquareId")
                         .HasColumnType("uniqueidentifier");
 
-                    b.HasKey("Id");
+                    b.HasKey("WallCellId", "Order");
 
-                    b.HasIndex("WallCellId", "Order")
+                    b.HasIndex("GridSquareId")
                         .IsUnique();
 
-                    b.HasIndex("LaserGridId", "Row", "Col")
-                        .IsUnique();
+                    b.ToTable("WallCellSquares", t =>
+                        {
+                            t.HasCheckConstraint("CK_WallCellSquares_Order", "[Order] >= 0");
+                        });
 
-                    b.ToTable("WallCellSquares");
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
+            modelBuilder.Entity("AeroSentry.Api.Models.WallPoint", b =>
+                {
+                    b.Property<Guid>("WallId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("IsTop")
+                        .HasColumnType("bit");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("int");
+
+                    b.Property<double>("X")
+                        .HasColumnType("float");
+
+                    b.Property<double>("Y")
+                        .HasColumnType("float");
+
+                    b.HasKey("WallId", "IsTop", "Position");
+
+                    b.ToTable("WallPoints", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_WallPoints_Point", "[Position] BETWEEN 0 AND 99 AND [X] BETWEEN 0 AND 1 AND [Y] BETWEEN 0 AND 1");
+                        });
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.Alert", b =>
                 {
-                    b.HasOne("AeroSentry.Api.Models.WallCell", null)
-                        .WithMany()
-                        .HasForeignKey("CellId")
-                        .OnDelete(DeleteBehavior.Restrict);
-
                     b.HasOne("AeroSentry.Api.Models.DetectionEvent", "DetectionEvent")
                         .WithMany()
                         .HasForeignKey("DetectionEventId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
-                    b.HasOne("AeroSentry.Api.Models.Property", "Property")
-                        .WithMany()
-                        .HasForeignKey("PropertyId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
-                    b.HasOne("AeroSentry.Api.Models.AuthorizedPerson", null)
+                    b.HasOne("AeroSentry.Api.Models.AuthorizedPerson", "RecognizedPerson")
                         .WithMany()
                         .HasForeignKey("RecognizedPersonId")
                         .OnDelete(DeleteBehavior.Restrict);
 
-                    b.HasOne("AeroSentry.Api.Models.Wall", "Wall")
-                        .WithMany()
-                        .HasForeignKey("WallId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
                     b.Navigation("DetectionEvent");
 
-                    b.Navigation("Property");
-
-                    b.Navigation("Wall");
+                    b.Navigation("RecognizedPerson");
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.AlertAction", b =>
                 {
-                    b.HasOne("AeroSentry.Api.Models.Alert", "Alert")
+                    b.HasOne("AeroSentry.Api.Models.AlertActionType", "Type")
                         .WithMany()
+                        .HasForeignKey("Action")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("AeroSentry.Api.Models.Alert", "Alert")
+                        .WithMany("Actions")
                         .HasForeignKey("AlertId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
-                    b.HasOne("AeroSentry.Api.Models.User", null)
+                    b.HasOne("AeroSentry.Api.Models.User", "ByUser")
                         .WithMany()
                         .HasForeignKey("ByUserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
                     b.Navigation("Alert");
+
+                    b.Navigation("ByUser");
+
+                    b.Navigation("Type");
+                });
+
+            modelBuilder.Entity("AeroSentry.Api.Models.AlertTransition", b =>
+                {
+                    b.HasOne("AeroSentry.Api.Models.AlertActionType", null)
+                        .WithMany()
+                        .HasForeignKey("Action")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.AuthorizedPerson", b =>
@@ -877,16 +982,17 @@ namespace AeroSentry.Api.Migrations
 
             modelBuilder.Entity("AeroSentry.Api.Models.DetectionEvent", b =>
                 {
-                    b.HasOne("AeroSentry.Api.Models.WallCell", null)
-                        .WithMany()
-                        .HasForeignKey("CellId")
-                        .OnDelete(DeleteBehavior.Restrict);
-
                     b.HasOne("AeroSentry.Api.Models.Wall", "Wall")
                         .WithMany()
                         .HasForeignKey("WallId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.HasOne("AeroSentry.Api.Models.WallCell", null)
+                        .WithMany()
+                        .HasForeignKey("CellId", "WallId")
+                        .HasPrincipalKey("Id", "WallId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Wall");
                 });
@@ -899,15 +1005,22 @@ namespace AeroSentry.Api.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
-                    b.HasOne("AeroSentry.Api.Models.Property", "Property")
+                    b.Navigation("LaserGrid");
+                });
+
+            modelBuilder.Entity("AeroSentry.Api.Models.FlightAlert", b =>
+                {
+                    b.HasOne("AeroSentry.Api.Models.Alert", null)
                         .WithMany()
-                        .HasForeignKey("PropertyId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .HasForeignKey("AlertId")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
-                    b.Navigation("LaserGrid");
-
-                    b.Navigation("Property");
+                    b.HasOne("AeroSentry.Api.Models.FlightLog", null)
+                        .WithMany("Alerts")
+                        .HasForeignKey("FlightLogId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.FlightLog", b =>
@@ -921,6 +1034,15 @@ namespace AeroSentry.Api.Migrations
                     b.Navigation("Drone");
                 });
 
+            modelBuilder.Entity("AeroSentry.Api.Models.GridSquare", b =>
+                {
+                    b.HasOne("AeroSentry.Api.Models.LaserGrid", null)
+                        .WithMany()
+                        .HasForeignKey("LaserGridId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("AeroSentry.Api.Models.LaserCut", b =>
                 {
                     b.HasOne("AeroSentry.Api.Models.LaserGrid", "LaserGrid")
@@ -930,6 +1052,15 @@ namespace AeroSentry.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("LaserGrid");
+                });
+
+            modelBuilder.Entity("AeroSentry.Api.Models.LaserCutBeam", b =>
+                {
+                    b.HasOne("AeroSentry.Api.Models.LaserCut", null)
+                        .WithMany("Beams")
+                        .HasForeignKey("LaserCutId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.LaserGrid", b =>
@@ -1005,17 +1136,9 @@ namespace AeroSentry.Api.Migrations
                         .HasForeignKey("LaserGridId")
                         .OnDelete(DeleteBehavior.Restrict);
 
-                    b.HasOne("AeroSentry.Api.Models.Property", "Property")
-                        .WithMany()
-                        .HasForeignKey("PropertyId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
                     b.Navigation("Camera");
 
                     b.Navigation("LaserGrid");
-
-                    b.Navigation("Property");
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.WallCell", b =>
@@ -1029,11 +1152,20 @@ namespace AeroSentry.Api.Migrations
                     b.Navigation("Wall");
                 });
 
+            modelBuilder.Entity("AeroSentry.Api.Models.WallCellCorner", b =>
+                {
+                    b.HasOne("AeroSentry.Api.Models.WallCell", null)
+                        .WithMany("Corners")
+                        .HasForeignKey("WallCellId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("AeroSentry.Api.Models.WallCellSquare", b =>
                 {
-                    b.HasOne("AeroSentry.Api.Models.LaserGrid", "LaserGrid")
+                    b.HasOne("AeroSentry.Api.Models.GridSquare", "GridSquare")
                         .WithMany()
-                        .HasForeignKey("LaserGridId")
+                        .HasForeignKey("GridSquareId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
@@ -1043,14 +1175,38 @@ namespace AeroSentry.Api.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
-                    b.Navigation("LaserGrid");
+                    b.Navigation("GridSquare");
 
                     b.Navigation("WallCell");
+                });
+
+            modelBuilder.Entity("AeroSentry.Api.Models.WallPoint", b =>
+                {
+                    b.HasOne("AeroSentry.Api.Models.Wall", null)
+                        .WithMany("Points")
+                        .HasForeignKey("WallId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("AeroSentry.Api.Models.Alert", b =>
+                {
+                    b.Navigation("Actions");
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.AuthorizedPerson", b =>
                 {
                     b.Navigation("Photos");
+                });
+
+            modelBuilder.Entity("AeroSentry.Api.Models.FlightLog", b =>
+                {
+                    b.Navigation("Alerts");
+                });
+
+            modelBuilder.Entity("AeroSentry.Api.Models.LaserCut", b =>
+                {
+                    b.Navigation("Beams");
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.Property", b =>
@@ -1061,10 +1217,14 @@ namespace AeroSentry.Api.Migrations
             modelBuilder.Entity("AeroSentry.Api.Models.Wall", b =>
                 {
                     b.Navigation("Cells");
+
+                    b.Navigation("Points");
                 });
 
             modelBuilder.Entity("AeroSentry.Api.Models.WallCell", b =>
                 {
+                    b.Navigation("Corners");
+
                     b.Navigation("Squares");
                 });
 #pragma warning restore 612, 618

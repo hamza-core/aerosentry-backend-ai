@@ -19,6 +19,7 @@ public class AppDbContext : DbContext
     public DbSet<FlightLog> FlightLogs => Set<FlightLog>();
     public DbSet<Wall> Walls => Set<Wall>();
     public DbSet<WallCell> WallCells => Set<WallCell>();
+    public DbSet<GridSquare> GridSquares => Set<GridSquare>();
     public DbSet<WallCellSquare> WallCellSquares => Set<WallCellSquare>();
     public DbSet<DetectionEvent> DetectionEvents => Set<DetectionEvent>();
     public DbSet<Alert> Alerts => Set<Alert>();
@@ -50,7 +51,8 @@ public class AppDbContext : DbContext
             entity.Property(u => u.Role).HasMaxLength(20);
             entity.HasIndex(u => u.Email).IsUnique();
 
-            entity.ToTable(t => t.HasCheckConstraint("CK_Users_Role", InList("Role", new[] { "Admin", "Guard" })));
+            entity.ToTable(t => t.HasCheckConstraint("CK_Users_Role",
+                "([Role] = 'Admin' AND [OwnerAdminId] IS NULL) OR ([Role] = 'Guard' AND [OwnerAdminId] IS NOT NULL AND [OwnerAdminId] <> [Id])"));
 
             // Guard -> owner Admin (self-reference). Restrict: deleting a user never
             // silently deletes the users they own.
@@ -133,8 +135,6 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<LaserCut>(entity =>
         {
-            entity.Property(c => c.CutX).HasMaxLength(200);
-            entity.Property(c => c.CutY).HasMaxLength(200);
 
             entity.ToTable(t =>
             {
@@ -156,14 +156,6 @@ public class AppDbContext : DbContext
         {
             entity.Property(d => d.Name).HasMaxLength(100);
 
-            // No two drones in the same property may share a name.
-            entity.HasIndex(d => new { d.PropertyId, d.Name }).IsUnique();
-
-            entity.HasOne(d => d.Property)
-                  .WithMany()
-                  .HasForeignKey(d => d.PropertyId)
-                  .OnDelete(DeleteBehavior.Cascade);
-
             // Restrict (NO ACTION): a grid is already deleted with its property, so a second cascade path to Drones
             // is not allowed by SQL Server. LaserGridService refuses to delete a grid that a drone uses.
             entity.HasOne(d => d.LaserGrid)
@@ -180,12 +172,17 @@ public class AppDbContext : DbContext
             entity.ToTable(t =>
             {
                 t.HasCheckConstraint("CK_FlightLogs_Trigger", InList("Trigger", new[] { DroneTriggers.Laser, DroneTriggers.Manual, DroneTriggers.Alert }));
-                t.HasCheckConstraint("CK_FlightLogs_Result", "[Result] IS NULL OR " + InList("Result", new[] { "Completed", "Recalled" }));
+                t.HasCheckConstraint("CK_FlightLogs_Result", "[Result] IS NULL OR " + InList("Result", new[] { "Completed", "Recalled", "Interrupted" }));
                 t.HasCheckConstraint("CK_FlightLogs_Target", "[TargetX] >= 0 AND [TargetY] >= 0");
+                t.HasCheckConstraint("CK_FlightLogs_Lifecycle", "[FollowedMoves] >= 0 AND "
+                    + "([ArrivedAtUtc] IS NULL OR [ArrivedAtUtc] >= [StartedAtUtc]) AND "
+                    + "(([EndedAtUtc] IS NULL AND [Result] IS NULL) OR ([EndedAtUtc] IS NOT NULL AND [Result] IS NOT NULL "
+                    + "AND [EndedAtUtc] >= [StartedAtUtc] AND ([ArrivedAtUtc] IS NULL OR [EndedAtUtc] >= [ArrivedAtUtc])))");
             });
 
             // The newest flights of a drone are read first.
             entity.HasIndex(f => new { f.DroneId, f.StartedAtUtc });
+            entity.HasIndex(f => f.DroneId).IsUnique().HasFilter("[EndedAtUtc] IS NULL");
 
             // Deleting a drone deletes its flights.
             entity.HasOne(f => f.Drone)
@@ -201,16 +198,10 @@ public class AppDbContext : DbContext
             entity.ToTable(t =>
             {
                 t.HasCheckConstraint("CK_Walls_FrameSize", "[FrameWidth] > 0 AND [FrameHeight] > 0");
+                t.HasCheckConstraint("CK_Walls_CameraGridPosition", "([CameraGridRow] IS NULL AND [CameraGridCol] IS NULL) OR "
+                    + "([LaserGridId] IS NOT NULL AND [CameraGridRow] IS NOT NULL AND [CameraGridCol] IS NOT NULL AND [CameraGridRow] >= 0 AND [CameraGridCol] >= 0)");
                 t.HasCheckConstraint("CK_Walls_DetectionThreshold", "[DetectionThreshold] IS NULL OR ([DetectionThreshold] >= 0 AND [DetectionThreshold] <= 1)");
             });
-
-            // No two walls in the same property may share a name.
-            entity.HasIndex(w => new { w.PropertyId, w.Name }).IsUnique();
-
-            entity.HasOne(w => w.Property)
-                  .WithMany()
-                  .HasForeignKey(w => w.PropertyId)
-                  .OnDelete(DeleteBehavior.Cascade);
 
             // Restrict: a camera or laser grid that a wall uses cannot be deleted by accident.
             // (The services check this first and answer 409.)
@@ -229,7 +220,12 @@ public class AppDbContext : DbContext
         {
             entity.Property(c => c.Label).HasMaxLength(50);
 
-            entity.ToTable(t => t.HasCheckConstraint("CK_WallCells_Length", "[LengthMeters] > 0"));
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_WallCells_Length", "[LengthMeters] > 0");
+                t.HasCheckConstraint("CK_WallCells_Position", "[Position] >= 0");
+            });
+            entity.HasIndex(c => new { c.WallId, c.Position }).IsUnique();
 
             // No two cells on the same wall may share a label.
             entity.HasIndex(c => new { c.WallId, c.Label }).IsUnique();
@@ -242,11 +238,9 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<WallCellSquare>(entity =>
         {
-            // A laser square belongs to at most one cell, across all walls of the grid.
-            entity.HasIndex(s => new { s.LaserGridId, s.Row, s.Col }).IsUnique();
-
-            // Each position in one cell's route is used once.
-            entity.HasIndex(s => new { s.WallCellId, s.Order }).IsUnique();
+            entity.HasKey(s => new { s.WallCellId, s.Order });
+            entity.HasIndex(s => s.GridSquareId).IsUnique();
+            entity.ToTable(t => t.HasCheckConstraint("CK_WallCellSquares_Order", "[Order] >= 0"));
 
             entity.HasOne(s => s.WallCell)
                   .WithMany(c => c.Squares)
@@ -254,9 +248,9 @@ public class AppDbContext : DbContext
                   .OnDelete(DeleteBehavior.Cascade);
 
             // Restrict: deleting a grid never silently deletes routes (the service answers 409 first).
-            entity.HasOne(s => s.LaserGrid)
+            entity.HasOne(s => s.GridSquare)
                   .WithMany()
-                  .HasForeignKey(s => s.LaserGridId)
+                  .HasForeignKey(s => s.GridSquareId)
                   .OnDelete(DeleteBehavior.Restrict);
         });
 
@@ -270,13 +264,14 @@ public class AppDbContext : DbContext
             {
                 t.HasCheckConstraint("CK_DetectionEvents_Probability", "[Probability] >= 0 AND [Probability] <= 1");
                 t.HasCheckConstraint("CK_DetectionEvents_Threshold", "[Threshold] >= 0 AND [Threshold] <= 1");
+                t.HasCheckConstraint("CK_DetectionEvents_Frame", "[FrameNumber] >= 0 AND [TimestampSeconds] >= 0");
             });
 
-            // The cell must exist. Restrict (no automatic delete or set-null): SQL Server allows only one
-            // cascade path to a table. WallCellService clears this column before it deletes a cell.
+            // A cell must belong to the event's wall. WallCellService clears CellId before removing a cell.
             entity.HasOne<WallCell>()
                   .WithMany()
-                  .HasForeignKey(e => e.CellId)
+                  .HasForeignKey(e => new { e.CellId, e.WallId })
+                  .HasPrincipalKey(c => new { c.Id, c.WallId })
                   .OnDelete(DeleteBehavior.Restrict);
 
             // Events are listed newest first per wall.
@@ -295,27 +290,15 @@ public class AppDbContext : DbContext
             entity.Property(a => a.Number).ValueGeneratedOnAdd();
             entity.HasIndex(a => a.Number).IsUnique();
 
-            entity.Property(a => a.CellLabel).HasMaxLength(50);
-            entity.Property(a => a.Status).HasMaxLength(20);
-            entity.Property(a => a.RecognizedPersonName).HasMaxLength(100);
-            entity.Property(a => a.RecognizedPersonCategory).HasMaxLength(20);
-
             entity.ToTable(t =>
             {
-                t.HasCheckConstraint("CK_Alerts_Probability", "[Probability] >= 0 AND [Probability] <= 1");
                 t.HasCheckConstraint("CK_Alerts_RecognitionScore", "[RecognitionScore] IS NULL OR ([RecognitionScore] >= 0 AND [RecognitionScore] <= 1)");
-                t.HasCheckConstraint("CK_Alerts_Status", InList("Status", AlertStatus.All));
+                t.HasCheckConstraint("CK_Alerts_RecognitionFields",
+                    "[RecognitionScore] IS NOT NULL OR ([RecognizedPersonId] IS NULL AND [AutoResponseSkipped] = 0)");
             });
 
-            // The cell and the recognised person must exist when they are given. Restrict, like the
-            // detection event's cell: WallCellService and PersonService clear these columns before deleting
-            // (the alert keeps the label and the name as text, so the history is not lost).
-            entity.HasOne<WallCell>()
-                  .WithMany()
-                  .HasForeignKey(a => a.CellId)
-                  .OnDelete(DeleteBehavior.Restrict);
-
-            entity.HasOne<AuthorizedPerson>()
+            // PersonService clears the reference before deleting an enrollment.
+            entity.HasOne(a => a.RecognizedPerson)
                   .WithMany()
                   .HasForeignKey(a => a.RecognizedPersonId)
                   .OnDelete(DeleteBehavior.Restrict);
@@ -323,45 +306,29 @@ public class AppDbContext : DbContext
             // One alert per detection event.
             entity.HasIndex(a => a.DetectionEventId).IsUnique();
 
-            // The alerts log is read newest first, per property.
-            entity.HasIndex(a => new { a.PropertyId, a.CreatedAtUtc });
+            // The alerts log is read newest first.
+            entity.HasIndex(a => a.CreatedAtUtc);
 
-            // An alert goes when its detection event goes (which goes with its wall and property).
+            // Restrict: a detection event that has an alert can not be deleted. So a wall (or property) with alerts can
+            // not be deleted either, and the incident history is never lost by accident.
             entity.HasOne(a => a.DetectionEvent)
                   .WithMany()
                   .HasForeignKey(a => a.DetectionEventId)
-                  .OnDelete(DeleteBehavior.Cascade);
-
-            // Restrict on the other two: SQL Server allows only one cascade path to a table.
-            entity.HasOne(a => a.Property)
-                  .WithMany()
-                  .HasForeignKey(a => a.PropertyId)
-                  .OnDelete(DeleteBehavior.Restrict);
-
-            entity.HasOne(a => a.Wall)
-                  .WithMany()
-                  .HasForeignKey(a => a.WallId)
                   .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<AlertAction>(entity =>
         {
             entity.Property(a => a.Action).HasMaxLength(30);
-            entity.Property(a => a.FromStatus).HasMaxLength(20);
-            entity.Property(a => a.ToStatus).HasMaxLength(20);
-            entity.Property(a => a.ByName).HasMaxLength(100);
-            entity.Property(a => a.ByRole).HasMaxLength(20);
             entity.Property(a => a.Note).HasMaxLength(500);
 
-            entity.ToTable(t =>
-            {
-                t.HasCheckConstraint("CK_AlertActions_FromStatus", InList("FromStatus", AlertStatus.All));
-                t.HasCheckConstraint("CK_AlertActions_ToStatus", InList("ToStatus", AlertStatus.All));
-            });
+            entity.ToTable(t => t.HasCheckConstraint("CK_AlertActions_Sequence", "[Sequence] >= 1"));
+            entity.HasIndex(a => new { a.AlertId, a.Sequence }).IsUnique();
+            entity.HasOne(a => a.Type).WithMany().HasForeignKey(a => a.Action).OnDelete(DeleteBehavior.Restrict);
 
             // Who did it must be a real user. Restrict: a user who has handled alerts can not be deleted
             // (GuardService says so with a clear message; suspend the guard instead).
-            entity.HasOne<User>()
+            entity.HasOne(a => a.ByUser)
                   .WithMany()
                   .HasForeignKey(a => a.ByUserId)
                   .OnDelete(DeleteBehavior.Restrict);
@@ -370,7 +337,7 @@ public class AppDbContext : DbContext
             entity.HasIndex(a => new { a.AlertId, a.AtUtc });
 
             entity.HasOne(a => a.Alert)
-                  .WithMany()
+                  .WithMany(a => a.Actions)
                   .HasForeignKey(a => a.AlertId)
                   .OnDelete(DeleteBehavior.Cascade);
         });
@@ -381,7 +348,11 @@ public class AppDbContext : DbContext
             entity.Property(p => p.Phone).HasMaxLength(30);
             entity.Property(p => p.Category).HasMaxLength(20);
 
-            entity.ToTable(t => t.HasCheckConstraint("CK_AuthorizedPeople_Category", InList("Category", PersonCategory.All)));
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_AuthorizedPeople_Category", InList("Category", PersonCategory.All));
+                t.HasCheckConstraint("CK_AuthorizedPeople_Embedding", "DATALENGTH([MeanEmbedding]) = 2048");
+            });
             entity.Property(p => p.Note).HasMaxLength(500);
 
             entity.HasIndex(p => p.PropertyId);
@@ -397,6 +368,10 @@ public class AppDbContext : DbContext
             entity.Property(p => p.Angle).HasMaxLength(10);
             entity.Property(p => p.ContentType).HasMaxLength(50);
 
+            entity.ToTable(t => t.HasCheckConstraint("CK_PersonPhotos_Sample", "[FaceWidth] > 0 AND DATALENGTH([Image]) > 0 "
+                + "AND DATALENGTH([Embedding]) = 2048 AND ([Angle] IN ('Front','Left','Right','Up','Down') "
+                + "OR ([Angle] LIKE 'Frame[0-9][0-9]' AND LEN([Angle]) = 7 AND RIGHT([Angle], 2) <> '00'))"));
+
             // One photo per angle and person.
             entity.HasIndex(p => new { p.PersonId, p.Angle }).IsUnique();
 
@@ -406,6 +381,82 @@ public class AppDbContext : DbContext
                   .HasForeignKey(p => p.PersonId)
                   .OnDelete(DeleteBehavior.Cascade);
         });
+
+        modelBuilder.Entity<WallPoint>(entity =>
+        {
+            entity.ToTable("WallPoints", t => t.HasCheckConstraint("CK_WallPoints_Point",
+                "[Position] BETWEEN 0 AND 99 AND [X] BETWEEN 0 AND 1 AND [Y] BETWEEN 0 AND 1"));
+            entity.HasKey(p => new { p.WallId, p.IsTop, p.Position });
+            entity.HasOne<Wall>().WithMany(w => w.Points).HasForeignKey(p => p.WallId);
+        });
+
+        modelBuilder.Entity<WallCellCorner>(entity =>
+        {
+            entity.ToTable("WallCellCorners", t => t.HasCheckConstraint("CK_WallCellCorners_Point",
+                "[Position] BETWEEN 0 AND 3 AND [X] BETWEEN 0 AND 1 AND [Y] BETWEEN 0 AND 1"));
+            entity.HasKey(p => new { p.WallCellId, p.Position });
+            entity.HasOne<WallCell>().WithMany(c => c.Corners).HasForeignKey(p => p.WallCellId);
+        });
+
+        modelBuilder.Entity<GridSquare>(entity =>
+        {
+            entity.ToTable(t => t.HasCheckConstraint("CK_GridSquares_Position", "[Row] >= 0 AND [Col] >= 0"));
+            entity.HasIndex(s => new { s.LaserGridId, s.Row, s.Col }).IsUnique();
+            entity.HasOne<LaserGrid>().WithMany().HasForeignKey(s => s.LaserGridId);
+        });
+
+        modelBuilder.Entity<LaserCutBeam>(entity =>
+        {
+            entity.ToTable("LaserCutBeams", t => t.HasCheckConstraint("CK_LaserCutBeams_Index", "[BeamIndex] >= 0"));
+            entity.HasKey(b => new { b.LaserCutId, b.IsX, b.BeamIndex });
+            entity.HasOne<LaserCut>().WithMany(c => c.Beams).HasForeignKey(b => b.LaserCutId);
+        });
+
+        modelBuilder.Entity<AlertActionType>(entity =>
+        {
+            entity.ToTable("AlertActionTypes");
+            entity.HasKey(t => t.Code);
+            entity.Property(t => t.Code).HasMaxLength(30);
+            entity.Property(t => t.ToStatus).HasMaxLength(20);
+            entity.ToTable(t => t.HasCheckConstraint("CK_AlertActionTypes_Status", InList("ToStatus", AlertStatus.All)));
+        });
+
+        modelBuilder.Entity<AlertTransition>(entity =>
+        {
+            entity.ToTable("AlertTransitions");
+            entity.HasKey(t => new { t.Action, t.FromStatus });
+            entity.Property(t => t.Action).HasMaxLength(30);
+            entity.Property(t => t.FromStatus).HasMaxLength(20);
+            entity.HasOne<AlertActionType>().WithMany().HasForeignKey(t => t.Action);
+            entity.ToTable(t => t.HasCheckConstraint("CK_AlertTransitions_Status", InList("FromStatus", AlertStatus.All)));
+        });
+
+        modelBuilder.Entity<FlightAlert>(entity =>
+        {
+            entity.ToTable("FlightAlerts");
+            entity.HasKey(f => new { f.FlightLogId, f.AlertId });
+            entity.HasOne<FlightLog>().WithMany(f => f.Alerts).HasForeignKey(f => f.FlightLogId);
+            entity.HasOne<Alert>().WithMany().HasForeignKey(f => f.AlertId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // These tables have schema triggers. SQL Server requires EF's non-OUTPUT write path for them.
+        modelBuilder.Entity<User>().ToTable(t => t.UseSqlOutputClause(false));
+        modelBuilder.Entity<Property>().ToTable(t => t.UseSqlOutputClause(false));
+        modelBuilder.Entity<PropertyGuard>().ToTable(t => t.UseSqlOutputClause(false));
+        modelBuilder.Entity<Camera>().ToTable(t => t.UseSqlOutputClause(false));
+        modelBuilder.Entity<LaserGrid>().ToTable(t => t.UseSqlOutputClause(false));
+        modelBuilder.Entity<Drone>().ToTable(t => t.UseSqlOutputClause(false));
+        modelBuilder.Entity<Wall>().ToTable(t => t.UseSqlOutputClause(false));
+        modelBuilder.Entity<WallCell>().ToTable(t => t.UseSqlOutputClause(false));
+        modelBuilder.Entity<WallCellSquare>().ToTable(t => t.UseSqlOutputClause(false));
+        modelBuilder.Entity<GridSquare>().ToTable(t => t.UseSqlOutputClause(false));
+        modelBuilder.Entity<Alert>().ToTable(t => t.UseSqlOutputClause(false));
+        modelBuilder.Entity<AlertAction>().ToTable(t => t.UseSqlOutputClause(false));
+        modelBuilder.Entity<AuthorizedPerson>().ToTable(t => t.UseSqlOutputClause(false));
+        modelBuilder.Entity<FlightLog>().ToTable(t => t.UseSqlOutputClause(false));
+        modelBuilder.Entity<FlightAlert>().ToTable(t => t.UseSqlOutputClause(false));
+        modelBuilder.Entity<LaserCut>().ToTable(t => t.UseSqlOutputClause(false));
+        modelBuilder.Entity<LaserCutBeam>().ToTable(t => t.UseSqlOutputClause(false));
 
         modelBuilder.Entity<PropertyGuard>(entity =>
         {

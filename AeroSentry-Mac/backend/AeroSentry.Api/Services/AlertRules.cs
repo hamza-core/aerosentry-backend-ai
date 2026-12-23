@@ -1,8 +1,6 @@
-using AeroSentry.Api.Models;
-
 namespace AeroSentry.Api.Services;
 
-// The rules of an alert's life, in one place:
+// API action codes. SQL Server stores and enforces the transition rules:
 //
 //   New --acknowledge--> Acknowledged
 //   New / Acknowledged --mark-false-alarm--> FalseAlarm        (final)
@@ -18,36 +16,4 @@ public static class AlertRules
     public const string Close = "Close";
     public const string Escalate = "Escalate";
     public const string ConfirmAuthorized = "ConfirmAuthorized";
-
-    // May this action be done on an alert that has this status now?
-    public static bool IsAllowed(string action, string status)
-    {
-        var isNew = status == AlertStatus.New;
-        var isNewOrAcknowledged = isNew || status == AlertStatus.Acknowledged;
-
-        if (action == Acknowledge)
-        {
-            return isNew;
-        }
-        if (action == Close)
-        {
-            return isNewOrAcknowledged || status == AlertStatus.Escalated;
-        }
-        // MarkFalseAlarm, Escalate and ConfirmAuthorized
-        return isNewOrAcknowledged;
-    }
-
-    // The status the alert gets after the action.
-    public static string NewStatus(string action)
-    {
-        switch (action)
-        {
-            case Acknowledge: return AlertStatus.Acknowledged;
-            case MarkFalseAlarm: return AlertStatus.FalseAlarm;
-            case Close: return AlertStatus.Closed;
-            case Escalate: return AlertStatus.Escalated;
-            case ConfirmAuthorized: return AlertStatus.ConfirmedAuthorized;
-            default: throw new ArgumentException("Unknown alert action: " + action);
-        }
-    }
 }

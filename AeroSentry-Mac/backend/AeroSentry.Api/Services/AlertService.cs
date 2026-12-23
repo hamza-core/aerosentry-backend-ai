@@ -26,23 +26,16 @@ public class AlertService
 
     // Called by the detection service for every alarm. `detection` is not saved yet: the event and its alert are
     // saved together, then pushed to the apps.
-    public async Task<AlertResponse> CreateForDetectionAsync(DetectionEvent detection, Guid propertyId, RecognizedPersonDto? recognized = null, bool autoResponseSkipped = false)
+    public async Task<AlertResponse> CreateForDetectionAsync(DetectionEvent detection, RecognizedPersonDto? recognized = null, bool autoResponseSkipped = false)
     {
         var alert = new Alert();
         alert.DetectionEvent = detection;   // links by navigation: both rows are saved together below
-        alert.PropertyId = propertyId;
-        alert.WallId = detection.WallId;
-        alert.CellId = detection.CellId;
-        alert.CellLabel = detection.CellLabel;
-        alert.Probability = detection.Probability;
         alert.AutoResponseSkipped = autoResponseSkipped;
 
         // Only when the face service recognised an authorized person.
         if (recognized != null)
         {
             alert.RecognizedPersonId = recognized.Id;
-            alert.RecognizedPersonName = recognized.Name;
-            alert.RecognizedPersonCategory = recognized.Category;
             alert.RecognitionScore = recognized.Score;
         }
 
@@ -57,7 +50,7 @@ public class AlertService
         // with the drone must never stop the alert itself.
         try
         {
-            await _drones.DispatchForAlertAsync(alert);
+            await _drones.DispatchForAlertAsync(alert.Id, detection, alert.AutoResponseSkipped);
         }
         catch (Exception error)
         {
@@ -72,43 +65,11 @@ public class AlertService
     {
         await CheckCanSeeAlertAsync(userId, role, alertId);
 
-        var user = await _db.Users.AsNoTracking().FirstAsync(u => u.Id == userId);
-
-        await using var transaction = await _db.Database.BeginTransactionAsync();
-
-        var current = await _db.Alerts.Where(a => a.Id == alertId).Select(a => a.Status).FirstAsync();
-        if (!AlertRules.IsAllowed(action, current))
-        {
-            throw new ApiException(409, $"This alert is {current}, so it cannot be changed with '{action}'");
-        }
-
-        // Change the status only if it is STILL what we just read. If two people press a button at the same
-        // moment, exactly one wins and the other gets a 409.
-        var newStatus = AlertRules.NewStatus(action);
-        var changed = await _db.Alerts
-            .Where(a => a.Id == alertId && a.Status == current)
-            .ExecuteUpdateAsync(s => s.SetProperty(a => a.Status, newStatus));
-        if (changed == 0)
-        {
-            throw new ApiException(409, "Someone else just changed this alert. Reload it and try again");
-        }
-
-        // The history: who did what, and when.
-        var history = new AlertAction();
-        history.AlertId = alertId;
-        history.Action = action;
-        history.FromStatus = current;
-        history.ToStatus = newStatus;
-        history.ByUserId = userId;
-        history.ByName = user.FullName;
-        history.ByRole = user.Role;
-        if (!string.IsNullOrWhiteSpace(note))
-        {
-            history.Note = note.Trim();
-        }
-        _db.AlertActions.Add(history);
-        await _db.SaveChangesAsync();
-        await transaction.CommitAsync();
+        var current = await _db.Alerts.Where(a => a.Id == alertId)
+            .Select(a => a.Actions.OrderByDescending(h => h.Sequence).Select(h => h.Type.ToStatus).FirstOrDefault()
+                ?? AlertStatus.New).FirstAsync();
+        await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"EXEC dbo.RecordAlertAction {alertId}, {userId}, {action}, {current}, {note?.Trim()}");
 
         var response = await LoadResponseAsync(alertId);
         await PushAsync(response, "AlertUpdated");
@@ -122,16 +83,27 @@ public class AlertService
 
         var actions = await _db.AlertActions
             .Where(a => a.AlertId == alertId)
-            .OrderBy(a => a.AtUtc)
+            .OrderBy(a => a.Sequence)
+            .Select(a => new AlertActionResponse
+            {
+                Id = a.Id,
+                AlertId = a.AlertId,
+                Action = a.Action,
+                ToStatus = a.Type.ToStatus,
+                ByUserId = a.ByUserId,
+                ByName = a.ByUser.FullName,
+                ByRole = a.ByUser.Role,
+                Note = a.Note,
+                AtUtc = a.AtUtc
+            })
             .ToListAsync();
-
-        var responses = new List<AlertActionResponse>();
+        var previousStatus = AlertStatus.New;
         foreach (var item in actions)
         {
-            responses.Add(CopyToActionResponse(item));
+            item.FromStatus = previousStatus;
+            previousStatus = item.ToStatus;
         }
-
-        return responses;
+        return actions;
     }
 
     // Newest first. propertyId and status are optional filters.
@@ -155,30 +127,28 @@ public class AlertService
 
         // Only alerts of properties this user can see.
         var visible = _access.VisibleProperties(userId, role).Select(p => p.Id);
-        var query = _db.Alerts.Where(a => visible.Contains(a.PropertyId));
+        var query = _db.Alerts.Where(a => visible.Contains(a.DetectionEvent.Wall.Camera.PropertyId));
 
         if (propertyId != null)
         {
-            query = query.Where(a => a.PropertyId == propertyId);
+            query = query.Where(a => a.DetectionEvent.Wall.Camera.PropertyId == propertyId);
         }
         if (status != null)
         {
-            query = query.Where(a => a.Status == status);
+            query = query.Where(a => (a.Actions.OrderByDescending(h => h.Sequence).Select(h => h.Type.ToStatus).FirstOrDefault() ?? AlertStatus.New) == status);
         }
 
         var total = await query.CountAsync();
-        var alerts = await query
-            .Include(a => a.Property)
-            .Include(a => a.Wall).ThenInclude(w => w.Camera)
+        var page0 = query
             .OrderByDescending(a => a.CreatedAtUtc)
             .Skip((page - 1) * pageSize)
-            .Take(pageSize)
-            .ToListAsync();
+            .Take(pageSize);
+        var rows = await ReadRows(page0).ToListAsync();
 
         var items = new List<AlertResponse>();
-        foreach (var alert in alerts)
+        foreach (var row in rows)
         {
-            items.Add(CopyToResponse(alert));
+            items.Add(CopyToResponse(row));
         }
 
         var result = new AlertListResponse();
@@ -220,7 +190,7 @@ public class AlertService
     private async Task CheckCanSeeAlertAsync(Guid userId, string role, Guid alertId)
     {
         var visible = _access.VisibleProperties(userId, role).Select(p => p.Id);
-        if (!await _db.Alerts.AnyAsync(a => a.Id == alertId && visible.Contains(a.PropertyId)))
+        if (!await _db.Alerts.AnyAsync(a => a.Id == alertId && visible.Contains(a.DetectionEvent.Wall.Camera.PropertyId)))
         {
             throw new ApiException(404, "Alert not found");
         }
@@ -239,74 +209,78 @@ public class AlertService
         }
     }
 
-    private AlertActionResponse CopyToActionResponse(AlertAction action)
-    {
-        AlertActionResponse response = new AlertActionResponse();
-        response.Id = action.Id;
-        response.AlertId = action.AlertId;
-        response.Action = action.Action;
-        response.FromStatus = action.FromStatus;
-        response.ToStatus = action.ToStatus;
-        response.ByUserId = action.ByUserId;
-        response.ByName = action.ByName;
-        response.ByRole = action.ByRole;
-        response.Note = action.Note;
-        response.AtUtc = action.AtUtc;
-        return response;
-    }
-
     private async Task<AlertResponse> LoadResponseAsync(Guid alertId)
     {
-        var alert = await _db.Alerts
-            .Include(a => a.Property)
-            .Include(a => a.Wall).ThenInclude(w => w.Camera)
-            .FirstAsync(a => a.Id == alertId);
+        var row = await ReadRows(_db.Alerts.Where(a => a.Id == alertId)).FirstAsync();
 
-        return CopyToResponse(alert);
+        return CopyToResponse(row);
     }
 
-    private AlertResponse CopyToResponse(Alert alert)
+    // The join from an alert to where it happened: alert -> detection event -> wall -> property and camera.
+    // Only the columns we need are read (not the event's picture, which is big).
+    private IQueryable<AlertRow> ReadRows(IQueryable<Alert> alerts)
     {
-        RecognizedPersonDto? person = null;
-        if (alert.RecognizedPersonId != null)
+        return alerts.Select(a => new AlertRow
         {
-            person = new RecognizedPersonDto();
-            person.Id = alert.RecognizedPersonId.Value;
-            person.Name = "";
-            person.Category = "";
-            person.Score = 0;
-            if (alert.RecognizedPersonName != null)
+            Alert = a,
+            Status = a.Actions.OrderByDescending(h => h.Sequence).Select(h => h.Type.ToStatus).FirstOrDefault() ?? AlertStatus.New,
+            PropertyId = a.DetectionEvent.Wall.Camera.PropertyId,
+            PropertyName = a.DetectionEvent.Wall.Camera.Property.Name,
+            WallId = a.DetectionEvent.WallId,
+            WallName = a.DetectionEvent.Wall.Name,
+            CameraId = a.DetectionEvent.Wall.CameraId,
+            CameraName = a.DetectionEvent.Wall.Camera.Name,
+            CellId = a.DetectionEvent.CellId,
+            CellLabel = a.DetectionEvent.CellLabel,
+            Probability = a.DetectionEvent.Probability,
+            RecognizedPerson = a.RecognizedPerson == null ? null : new RecognizedPersonDto
             {
-                person.Name = alert.RecognizedPersonName;
+                Id = a.RecognizedPerson.Id,
+                Name = a.RecognizedPerson.Name,
+                Category = a.RecognizedPerson.Category,
+                Score = a.RecognitionScore ?? 0
             }
-            if (alert.RecognizedPersonCategory != null)
-            {
-                person.Category = alert.RecognizedPersonCategory;
-            }
-            if (alert.RecognitionScore != null)
-            {
-                person.Score = alert.RecognitionScore.Value;
-            }
-        }
+        });
+    }
 
+    private AlertResponse CopyToResponse(AlertRow row)
+    {
+        var alert = row.Alert;
         AlertResponse response = new AlertResponse();
         response.Id = alert.Id;
         response.Number = alert.Number;
         response.IncidentCode = "INC-" + alert.Number.ToString("D4");   // for example INC-0007
-        response.Status = alert.Status;
-        response.PropertyId = alert.PropertyId;
-        response.PropertyName = alert.Property.Name;
-        response.WallId = alert.WallId;
-        response.WallName = alert.Wall.Name;
-        response.CameraId = alert.Wall.CameraId;
-        response.CameraName = alert.Wall.Camera.Name;
-        response.CellId = alert.CellId;
-        response.CellLabel = alert.CellLabel;
-        response.Probability = alert.Probability;
-        response.RecognizedPerson = person;
+        response.Status = row.Status;
+        response.PropertyId = row.PropertyId;
+        response.PropertyName = row.PropertyName;
+        response.WallId = row.WallId;
+        response.WallName = row.WallName;
+        response.CameraId = row.CameraId;
+        response.CameraName = row.CameraName;
+        response.CellId = row.CellId;
+        response.CellLabel = row.CellLabel;
+        response.Probability = row.Probability;
+        response.RecognizedPerson = row.RecognizedPerson;
         response.AutoResponseSkipped = alert.AutoResponseSkipped;
         response.DetectionEventId = alert.DetectionEventId;
         response.CreatedAtUtc = alert.CreatedAtUtc;
         return response;
     }
+}
+
+// One alert together with what is read from the tables it is joined to.
+public class AlertRow
+{
+    public Alert Alert { get; set; } = null!;
+    public string Status { get; set; } = AlertStatus.New;
+    public Guid PropertyId { get; set; }
+    public string PropertyName { get; set; } = string.Empty;
+    public Guid WallId { get; set; }
+    public string WallName { get; set; } = string.Empty;
+    public Guid CameraId { get; set; }
+    public string CameraName { get; set; } = string.Empty;
+    public Guid? CellId { get; set; }
+    public string? CellLabel { get; set; }
+    public double Probability { get; set; }
+    public RecognizedPersonDto? RecognizedPerson { get; set; }
 }

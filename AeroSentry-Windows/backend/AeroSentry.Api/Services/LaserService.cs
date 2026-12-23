@@ -156,7 +156,7 @@ public class LaserService
         var grid = await FindGridAsync(propertyId, gridId);
         take = Math.Clamp(take, 1, 200);
 
-        var cuts = await _db.LaserCuts
+        var cuts = await _db.LaserCuts.AsNoTracking().Include(c => c.Beams)
             .Where(c => c.LaserGridId == gridId)
             .OrderByDescending(c => c.AtUtc)
             .Take(take)
@@ -211,9 +211,8 @@ public class LaserService
             cut.LaserGridId = grid.Id;
             cut.X = response.DroneX;
             cut.Y = response.DroneY;
-            cut.CutX = string.Join(",", response.CutX);
-            cut.CutY = string.Join(",", response.CutY);
-            cut.Simulated = response.Simulated;
+            cut.Beams.AddRange(response.CutX.Select(index => new LaserCutBeam { IsX = true, BeamIndex = index }));
+            cut.Beams.AddRange(response.CutY.Select(index => new LaserCutBeam { IsX = false, BeamIndex = index }));
             cut.AtUtc = response.AtUtc;
             _db.LaserCuts.Add(cut);
             await _db.SaveChangesAsync();
@@ -367,28 +366,12 @@ public class LaserService
         {
             response.YMeters = Meters(cut.Y.Value, grid.SquareSizeMeters);
         }
-        response.CutX = ReadNumbers(cut.CutX);
-        response.CutY = ReadNumbers(cut.CutY);
+        response.CutX = cut.Beams.Where(b => b.IsX).Select(b => b.BeamIndex).Order().ToList();
+        response.CutY = cut.Beams.Where(b => !b.IsX).Select(b => b.BeamIndex).Order().ToList();
         response.Simulated = cut.Simulated;
         response.AtUtc = cut.AtUtc;
         return response;
     }
-
-    // "1,2" -> [1, 2]
-    private List<int> ReadNumbers(string text)
-    {
-        var numbers = new List<int>();
-        foreach (var part in text.Split(',', StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (int.TryParse(part, out var value))
-            {
-                numbers.Add(value);
-            }
-        }
-        return numbers;
-    }
-
-    // ---- access ----
 
     private async Task CheckCanSeeAsync(Guid userId, string role, Guid propertyId)
     {

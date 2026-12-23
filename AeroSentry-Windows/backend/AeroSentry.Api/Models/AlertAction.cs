@@ -10,14 +10,12 @@ public class AlertAction
 
     // "Acknowledge", "MarkFalseAlarm", "Close" or "Escalate" (see AlertTransitions)
     public string Action { get; set; } = string.Empty;
-    public string FromStatus { get; set; } = string.Empty;
-    public string ToStatus { get; set; } = string.Empty;
+    public AlertActionType Type { get; set; } = null!;
+    public int Sequence { get; set; }
 
-    // Who did it. Plain values with no foreign key and a copy of the name: the history must stay
-    // readable even after the guard is deleted.
+    // Who did it. The name and role are read from the user (a user who has handled alerts cannot be deleted).
     public Guid ByUserId { get; set; }
-    public string ByName { get; set; } = string.Empty;
-    public string ByRole { get; set; } = string.Empty;
+    public User ByUser { get; set; } = null!;
 
     public string? Note { get; set; }
     public DateTime AtUtc { get; set; } = DateTime.UtcNow;

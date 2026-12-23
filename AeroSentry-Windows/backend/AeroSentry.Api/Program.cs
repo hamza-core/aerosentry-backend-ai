@@ -64,8 +64,8 @@ builder.Services.AddScoped<FaceSettings>();
 // "AddSingleton" = ONE object for the whole app, because it must remember things between requests.
 builder.Services.AddSingleton<DetectionSessions>();   // which ML session belongs to which wall
 builder.Services.AddSingleton<PreviewStore>();        // the latest live-preview picture of each wall
-builder.Services.AddSingleton<DronePositionTracker>(); // where the drone is, counted from the beams it crosses
 builder.Services.AddSingleton<LaserLiveStore>();      // which laser beams are cut right now
+builder.Services.AddSingleton<DronePositionTracker>(); // where the drone is, counted from the beams it crosses
 builder.Services.AddHostedService<LaserListener>();   // listens for the laser ESP32 on UDP port Laser:UdpPort
 builder.Services.AddSingleton<DroneLiveStore>();      // where each drone is right now
 builder.Services.AddHostedService<DroneSimulator>();  // moves the simulated drones 5 times a second
@@ -206,13 +206,17 @@ app.MapHub<AlertsHub>("/hubs/alerts", options =>
 
 // Development only: create the database and its tables (or add the ones that are missing) when the backend starts.
 // So nobody needs the dotnet-ef tool to get going. A database that is already up to date is not changed.
-if (app.Environment.IsDevelopment())
+if (app.Environment.IsDevelopment() && builder.Configuration.GetValue("Database:ApplyMigrationsOnStartup", true))
 {
-    using (var migrateScope = app.Services.CreateScope())
+    var migrationConnection = builder.Configuration.GetConnectionString("MigrationConnection");
+    if (string.IsNullOrWhiteSpace(migrationConnection))
     {
-        var migrateDb = migrateScope.ServiceProvider.GetRequiredService<AppDbContext>();
-        migrateDb.Database.Migrate();
+        migrationConnection = builder.Configuration.GetConnectionString("DefaultConnection");
     }
+
+    using var migrateDb = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+        .UseSqlServer(migrationConnection).Options);
+    migrateDb.Database.Migrate();
 }
 
 // Best effort: if MediaMTX auto-config is enabled, regenerate the managed config from DB cameras.

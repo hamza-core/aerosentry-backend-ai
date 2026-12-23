@@ -65,7 +65,7 @@ public class DroneService
 
         var drones = await _db.Drones
             .Include(d => d.LaserGrid)
-            .Where(d => d.PropertyId == propertyId)
+            .Where(d => d.LaserGrid.PropertyId == propertyId)
             .OrderBy(d => d.CreatedAtUtc)
             .ToListAsync();
 
@@ -86,7 +86,7 @@ public class DroneService
         {
             throw new ApiException(400, "Enter a name for the drone");
         }
-        if (await _db.Drones.AnyAsync(d => d.PropertyId == propertyId && d.Name == name))
+        if (await _db.Drones.AnyAsync(d => d.LaserGrid.PropertyId == propertyId && d.Name == name))
         {
             throw new ApiException(409, "A drone with this name already exists in this property");
         }
@@ -99,7 +99,6 @@ public class DroneService
 
         var drone = new Drone();
         drone.Id = Guid.NewGuid();
-        drone.PropertyId = propertyId;
         drone.Name = name;
         drone.LaserGridId = grid.Id;
         drone.LaserGrid = grid;
@@ -137,7 +136,7 @@ public class DroneService
     public async Task<List<FlightLogResponse>> ListFlightLogsAsync(Guid userId, string role, Guid propertyId, Guid droneId, int take)
     {
         await CheckCanSeeAsync(userId, role, propertyId);
-        await FindDroneAsync(propertyId, droneId);
+        var drone = await FindDroneAsync(propertyId, droneId);
         take = Math.Clamp(take, 1, 100);
 
         var flights = await _db.FlightLogs
@@ -149,7 +148,7 @@ public class DroneService
         var responses = new List<FlightLogResponse>();
         foreach (var flight in flights)
         {
-            responses.Add(CopyToResponse(flight));
+            responses.Add(CopyToResponse(flight, drone));
         }
         return responses;
     }
@@ -207,25 +206,26 @@ public class DroneService
 
     // ---- called by AlertService when a camera raises an alert ----
 
-    // A camera saw a person at wall section `alert.CellLabel` (A1, A2 ...). The section is mapped to laser-grid squares
+    // A camera saw a person at wall section `detection.CellLabel` (A1, A2 ...). The section is mapped to laser-grid squares
     // (its route, Order 0 first). The drone of that wall's grid flies to the first square, then visits the others in order.
     // Nothing is sent when the alert is for an authorized person, the section has no route, or the grid has no drone.
-    public async Task DispatchForAlertAsync(Alert alert)
+    public async Task DispatchForAlertAsync(Guid alertId, DetectionEvent detection, bool autoResponseSkipped)
     {
-        if (alert.AutoResponseSkipped || alert.CellId == null)
+        if (autoResponseSkipped || detection.CellId == null)
         {
             return;
         }
 
-        var wall = await _db.Walls.AsNoTracking().FirstOrDefaultAsync(w => w.Id == alert.WallId);
+        var wall = await _db.Walls.AsNoTracking().FirstOrDefaultAsync(w => w.Id == detection.WallId);
         if (wall == null || wall.LaserGridId == null)
         {
             return;
         }
         var grid = await _db.LaserGrids.AsNoTracking().FirstOrDefaultAsync(g => g.Id == wall.LaserGridId.Value);
         var squares = await _db.WallCellSquares.AsNoTracking()
-            .Where(q => q.WallCellId == alert.CellId.Value && q.LaserGridId == wall.LaserGridId.Value)
+            .Where(q => q.WallCellId == detection.CellId.Value && q.GridSquare.LaserGridId == wall.LaserGridId.Value)
             .OrderBy(q => q.Order)
+            .Select(q => q.GridSquare)
             .ToListAsync();
         if (grid == null || squares.Count == 0)
         {
@@ -261,7 +261,7 @@ public class DroneService
             cellsY.Add(ToDroneCell(grid, square.Row, false));
         }
 
-        await FlyToAsync(chosen, cellsX[0], cellsY[0], DroneTriggers.Alert);
+        await FlyToAsync(chosen, cellsX[0], cellsY[0], DroneTriggers.Alert, alertId);
         var state = GetState(chosen);
         lock (state)
         {
@@ -529,68 +529,59 @@ public class DroneService
 
     // Gives the drone a new target. A parked drone starts a new flight; a flying one just turns (and the flight
     // counts one more "followed move").
-    private async Task FlyToAsync(Drone drone, int x, int y, string trigger)
+    private async Task FlyToAsync(Drone drone, int x, int y, string trigger, Guid? alertId = null)
     {
         var state = GetState(drone);
-        var startFlight = false;
-        var newFlightId = Guid.Empty;
-        Guid? followedFlight = null;
-        DroneStatusResponse status;
-
-        lock (state)
+        await state.DispatchGate.WaitAsync();
+        try
         {
-            if (state.TargetX == x && state.TargetY == y &&
-                (state.Status == DroneStatuses.Navigating || state.Status == DroneStatuses.Arrived))
+            Guid? currentFlightId;
+            bool sameTarget;
+            lock (state)
             {
-                state.LastTargetAtUtc = DateTime.UtcNow;     // the same square again: just keep hovering there
-                return;
+                currentFlightId = state.FlightId;
+                sameTarget = state.TargetX == x && state.TargetY == y
+                    && (state.Status == DroneStatuses.Navigating || state.Status == DroneStatuses.Arrived);
             }
 
-            if (state.Status == DroneStatuses.Idle)
+            var flightId = currentFlightId ?? Guid.NewGuid();
+            if (currentFlightId == null)
             {
-                startFlight = true;
-                newFlightId = Guid.NewGuid();
-                state.FlightId = newFlightId;
+                await _db.Database.ExecuteSqlInterpolatedAsync(
+                    $"EXEC dbo.StartFlight {flightId}, {drone.Id}, {trigger}, {x}, {y}, {alertId}");
             }
-            else
+            else if (!sameTarget || alertId != null)
             {
-                followedFlight = state.FlightId;
+                await _db.Database.ExecuteSqlInterpolatedAsync(
+                    $"EXEC dbo.RedirectFlight {flightId}, {alertId}, {x}, {y}, {!sameTarget}");
             }
 
-            state.Status = DroneStatuses.Navigating;
-            state.TargetX = x;
-            state.TargetY = y;
-            state.RouteX.Clear();
-            state.RouteY.Clear();
-            state.Recalled = false;
-            state.LastTargetAtUtc = DateTime.UtcNow;
-            state.ChangedAtUtc = DateTime.UtcNow;
-            status = CopyToStatus(state);
+            DroneStatusResponse status;
+            lock (state)
+            {
+                state.LastTargetAtUtc = DateTime.UtcNow;
+                if (sameTarget && state.FlightId == flightId)
+                {
+                    return;
+                }
+
+                state.FlightId = flightId;
+                state.Status = DroneStatuses.Navigating;
+                state.TargetX = x;
+                state.TargetY = y;
+                state.RouteX.Clear();
+                state.RouteY.Clear();
+                state.Recalled = false;
+                state.ChangedAtUtc = DateTime.UtcNow;
+                status = CopyToStatus(state);
+            }
+
+            await _notifier.SendToPropertyAsync(drone.LaserGrid.PropertyId, LiveEvent, status);
         }
-
-        if (startFlight)
+        finally
         {
-            var flight = new FlightLog();
-            flight.Id = newFlightId;
-            flight.DroneId = drone.Id;
-            flight.Trigger = trigger;
-            flight.TargetX = x;
-            flight.TargetY = y;
-            flight.Simulated = drone.IsSimulated;
-            _db.FlightLogs.Add(flight);
-            await _db.SaveChangesAsync();
+            state.DispatchGate.Release();
         }
-        if (followedFlight != null)
-        {
-            var flight = await _db.FlightLogs.FirstOrDefaultAsync(f => f.Id == followedFlight.Value);
-            if (flight != null)
-            {
-                flight.FollowedMoves = flight.FollowedMoves + 1;
-                await _db.SaveChangesAsync();
-            }
-        }
-
-        await _notifier.SendToPropertyAsync(drone.PropertyId, LiveEvent, status);
     }
 
     // Moves the drone at most `step` cells towards cell (x, y): first along X, then along Y, so it crosses one beam
@@ -658,7 +649,7 @@ public class DroneService
 
         var fresh = new DroneLiveStore.DroneState();
         fresh.DroneId = drone.Id;
-        fresh.PropertyId = drone.PropertyId;
+        fresh.PropertyId = drone.LaserGrid.PropertyId;
         fresh.LaserGridId = drone.LaserGridId;
         fresh.Name = drone.Name;
         fresh.SquareSizeMeters = drone.LaserGrid.SquareSizeMeters;
@@ -670,7 +661,7 @@ public class DroneService
     {
         var response = new DroneResponse();
         response.Id = drone.Id;
-        response.PropertyId = drone.PropertyId;
+        response.PropertyId = drone.LaserGrid.PropertyId;
         response.Name = drone.Name;
         response.LaserGridId = drone.LaserGridId;
         response.LaserGridName = drone.LaserGrid.Name;
@@ -709,7 +700,7 @@ public class DroneService
         return status;
     }
 
-    private FlightLogResponse CopyToResponse(FlightLog flight)
+    private FlightLogResponse CopyToResponse(FlightLog flight, Drone drone)
     {
         var response = new FlightLogResponse();
         response.Id = flight.Id;
@@ -722,7 +713,7 @@ public class DroneService
         response.ArrivedAtUtc = flight.ArrivedAtUtc;
         response.EndedAtUtc = flight.EndedAtUtc;
         response.Result = flight.Result;
-        response.Simulated = flight.Simulated;
+        response.Simulated = drone.IsSimulated;
         return response;
     }
 
@@ -744,7 +735,7 @@ public class DroneService
 
     private async Task<Drone> FindDroneAsync(Guid propertyId, Guid droneId)
     {
-        var drone = await _db.Drones.Include(d => d.LaserGrid).FirstOrDefaultAsync(d => d.Id == droneId && d.PropertyId == propertyId);
+        var drone = await _db.Drones.Include(d => d.LaserGrid).FirstOrDefaultAsync(d => d.Id == droneId && d.LaserGrid.PropertyId == propertyId);
         if (drone == null)
         {
             throw new ApiException(404, "Drone not found");

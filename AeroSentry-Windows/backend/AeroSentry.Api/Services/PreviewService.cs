@@ -34,6 +34,6 @@ public class PreviewService
             return false;
         }
 
-        return await _db.Walls.AnyAsync(w => w.Id == wallId && w.PropertyId == propertyId);
+        return await _db.Walls.AnyAsync(w => w.Id == wallId && w.Camera.PropertyId == propertyId);
     }
 }

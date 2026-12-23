@@ -17,8 +17,10 @@ public class WallCell
     // Real length of this cell along the wall, measured on site.
     public double LengthMeters { get; set; }
 
-    // JSON text: 4 points [x, y] (0-1) in the order top-left, bottom-left, top-right, bottom-right.
-    public string CornersJson { get; set; } = "[]";
+    public List<WallCellCorner> Corners { get; set; } = new();
+
+    public double[][] GetCorners() => Corners.OrderBy(c => c.Position)
+        .Select(c => new[] { c.X, c.Y }).ToArray();
 
     // The laser route of this cell (empty until the admin links it).
     public List<WallCellSquare> Squares { get; set; } = new List<WallCellSquare>();
